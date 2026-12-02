@@ -1,0 +1,742 @@
+import { ensureOpenCV } from './opencv-loader.js';
+import { analyzeDropletWithOpenCV } from './droplet-cv.js';
+import { computeManualMetrics, computeStats } from './angle-math.js';
+import { CameraController } from './camera.js';
+import { DropletCanvasController } from './canvas-renderer.js';
+import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js';
+import {
+  loadHistory,
+  addExperimentRecord,
+  deleteExperimentRecord,
+  clearExperimentHistory,
+  exportHistoryAsCSV,
+  exportHistoryAsPDF,
+} from './storage-export.js';
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  cv: null,
+  mode: 'auto', // 'auto' | 'manual'
+  pxPerMm: null,
+  currentMeasurement: null,
+  history: loadHistory(),
+  selectedCompareIds: new Set(),
+  videoObjectUrl: null,
+  calibPxDist: 0,
+};
+
+let camera = null;
+let canvasCtrl = null;
+let adjustDebounce = null;
+
+function setCvStatus(status, text) {
+  const dot = $('cvStatusDot');
+  const label = $('cvStatusText');
+  dot.className = `status-dot ${status}`;
+  label.textContent = text;
+}
+
+function showAlertBanner(warnings) {
+  const banner = $('warningBanner');
+  const list = $('warningList');
+  if (!warnings || !warnings.length) {
+    banner.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+  list.innerHTML = warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('');
+  banner.classList.remove('hidden');
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function enableImageControls(enabled) {
+  [
+    'btnReanalyze',
+    'btnToggleCrop',
+    'btnResetCrop',
+    'btnToggleCalibrate',
+    'btnZoomOut',
+    'btnZoomIn',
+    'btnResetView',
+  ].forEach((id) => {
+    $(id).disabled = !enabled;
+  });
+  $('canvasEmptyState').classList.toggle('hidden', enabled);
+}
+
+function updateDashboard(measurement) {
+  state.currentMeasurement = measurement;
+
+  const hasValid = Boolean(measurement && measurement.success !== false && Number.isFinite(measurement.avgAngle));
+  $('btnDownloadPNG').disabled = !hasValid;
+  $('btnSaveExperiment').disabled = !hasValid;
+
+  if (!hasValid) {
+    $('resAvgAngle').textContent = '—°';
+    $('resLeftAngle').textContent = '—°';
+    $('resRightAngle').textContent = '—°';
+    $('modeBadge').textContent = measurement ? 'Detection Failed' : 'Ready';
+    $('classBadge').className = 'class-badge badge-neutral';
+    $('classBadge').textContent = 'Awaiting Measurement';
+    $('classDesc').textContent =
+      'Capture or upload a droplet image to evaluate hydrophilic (< 90°), neutral (= 90°), or hydrophobic (> 90°) wetting.';
+    $('spectrumMarker').classList.add('hidden');
+    $('confBarFill').style.width = '0%';
+    $('resConfidence').textContent = '—';
+    $('resBaseWidth').textContent = '—';
+    $('resHeightVol').textContent = '—';
+    showAlertBanner(measurement?.warnings || []);
+    return;
+  }
+
+  $('resAvgAngle').textContent = `${measurement.avgAngle.toFixed(1)}°`;
+  $('resLeftAngle').textContent = `${measurement.leftAngle.toFixed(1)}°`;
+  $('resRightAngle').textContent = `${measurement.rightAngle.toFixed(1)}°`;
+
+  const modeLabel = measurement.mode === 'manual' ? 'Manual Fit' : 'OpenCV Auto';
+  $('modeBadge').textContent = modeLabel;
+
+  const cls = measurement.classification;
+  $('classBadge').className = `class-badge ${cls.badgeClass}`;
+  $('classBadge').textContent = cls.label;
+  $('classDesc').textContent = `${cls.subLabel}. ${cls.description}`;
+
+  // Spectrum marker (0° to 180°)
+  const pct = Math.max(0, Math.min(100, (measurement.avgAngle / 180) * 100));
+  const marker = $('spectrumMarker');
+  marker.style.left = `${pct}%`;
+  marker.classList.remove('hidden');
+
+  // Confidence indicator
+  if (measurement.mode === 'manual') {
+    $('confBarFill').style.width = '100%';
+    $('confBarFill').style.background = '#2563eb';
+    $('resConfidence').textContent = 'Manual';
+  } else {
+    const conf = measurement.confidence ?? 0;
+    $('confBarFill').style.width = `${conf}%`;
+    $('confBarFill').style.background = conf >= 75 ? '#16a34a' : conf >= 50 ? '#d97706' : '#dc2626';
+    $('resConfidence').textContent = `${conf}%`;
+  }
+
+  // Calibration & physical dimensions
+  $('resCalibration').textContent = state.pxPerMm
+    ? `${state.pxPerMm.toFixed(1)} px/mm`
+    : 'Not calibrated (px only)';
+
+  if (measurement.baseWidthMm != null) {
+    $('resBaseWidth').textContent = `${measurement.baseWidthMm.toFixed(2)} mm`;
+  } else if (measurement.baseWidthPx != null) {
+    $('resBaseWidth').textContent = `${Math.round(measurement.baseWidthPx)} px`;
+  } else {
+    $('resBaseWidth').textContent = '—';
+  }
+
+  if (measurement.heightMm != null && measurement.volumeUl != null) {
+    $('resHeightVol').textContent = `${measurement.heightMm.toFixed(2)} mm / ${measurement.volumeUl.toFixed(2)} µL`;
+  } else if (measurement.heightPx != null) {
+    $('resHeightVol').textContent = `${Math.round(measurement.heightPx)} px`;
+  } else {
+    $('resHeightVol').textContent = '—';
+  }
+
+  showAlertBanner(measurement.warnings || []);
+}
+
+async function runAutoAnalysis() {
+  if (!canvasCtrl.hasImage()) return;
+
+  try {
+    const cv = state.cv || (await ensureOpenCV((msg) => setCvStatus('loading', msg)));
+    state.cv = cv;
+    setCvStatus('ready', 'OpenCV.js Ready');
+
+    const processed = canvasCtrl.getProcessedCanvas();
+    const polarity = $('selPolarity').value;
+    const res = analyzeDropletWithOpenCV(cv, processed, {
+      polarity,
+      pxPerMm: state.pxPerMm,
+    });
+
+    canvasCtrl.setAutoResult(res);
+    if (state.mode === 'manual') {
+      canvasCtrl.initManualHandlesFromAutoOrDefault();
+      recalcManual();
+    } else {
+      updateDashboard(res);
+    }
+  } catch (err) {
+    setCvStatus('error', 'OpenCV Error');
+    updateDashboard({
+      success: false,
+      warnings: [`Computer vision error: ${err.message}`, 'You can still measure accurately using Manual Mode.'],
+    });
+  }
+}
+
+function recalcManual() {
+  if (!canvasCtrl.manualHandles) return;
+  const metrics = computeManualMetrics(canvasCtrl.manualHandles, state.pxPerMm);
+  updateDashboard({
+    success: true,
+    mode: 'manual',
+    confidence: 100,
+    warnings: [],
+    ...metrics,
+  });
+}
+
+function setMeasurementMode(mode) {
+  state.mode = mode;
+  $('btnModeAuto').classList.toggle('active', mode === 'auto');
+  $('btnModeManual').classList.toggle('active', mode === 'manual');
+  $('manualHintBar').classList.toggle('hidden', mode !== 'manual');
+
+  if (!canvasCtrl.hasImage()) return;
+
+  // Exit crop or calibrate if switching mode
+  exitSubToolModes();
+
+  if (mode === 'manual') {
+    canvasCtrl.setToolMode('manual');
+    recalcManual();
+  } else {
+    canvasCtrl.setToolMode('view');
+    runAutoAnalysis();
+  }
+}
+
+function exitSubToolModes() {
+  $('btnApplyCrop').classList.add('hidden');
+  $('btnCancelCrop').classList.add('hidden');
+  $('btnToggleCrop').classList.remove('hidden');
+  $('calibrationBar').classList.add('hidden');
+}
+
+function loadCanvasIntoAnalyzer(sourceCanvas, suggestedSampleName = '', suggestedMaterial = '') {
+  enableImageControls(true);
+  canvasCtrl.setSourceImage(sourceCanvas);
+  canvasCtrl.resizeToContainer();
+
+  // Reset adjustment UI
+  $('rngBrightness').value = '0';
+  $('rngContrast').value = '0';
+  $('valBrightness').textContent = '0';
+  $('valContrast').textContent = '0';
+
+  if (suggestedSampleName) $('inpSampleName').value = suggestedSampleName;
+  if (suggestedMaterial) $('inpMaterial').value = suggestedMaterial;
+
+  if (state.mode === 'manual') {
+    canvasCtrl.setToolMode('manual');
+    recalcManual();
+  } else {
+    canvasCtrl.setToolMode('view');
+    runAutoAnalysis();
+  }
+}
+
+function openVideoInScrubber(blobOrFile) {
+  if (state.videoObjectUrl) {
+    URL.revokeObjectURL(state.videoObjectUrl);
+  }
+  state.videoObjectUrl = URL.createObjectURL(blobOrFile);
+  const playback = $('playbackVideo');
+  playback.src = state.videoObjectUrl;
+  $('videoScrubberPanel').classList.remove('hidden');
+}
+
+/* ==================== HISTORY & COMPARISON RENDERING ==================== */
+
+function renderHistory() {
+  const list = state.history;
+  $('historyBadge').textContent = String(list.length);
+
+  const tbody = $('historyTableBody');
+  const emptyEl = $('historyEmpty');
+  const wrap = $('historyTableWrap');
+
+  if (!list.length) {
+    emptyEl.classList.remove('hidden');
+    wrap.classList.add('hidden');
+    tbody.innerHTML = '';
+    updateCompareButton();
+    return;
+  }
+
+  emptyEl.classList.add('hidden');
+  wrap.classList.remove('hidden');
+
+  tbody.innerHTML = list
+    .map((r) => {
+      const checked = state.selectedCompareIds.has(r.id) ? 'checked' : '';
+      const dims =
+        r.baseWidthMm != null
+          ? `${r.baseWidthMm.toFixed(2)} mm / ${r.volumeUl?.toFixed(2) ?? '—'} µL`
+          : `${Math.round(r.baseWidthPx || 0)} px`;
+      return `
+        <tr>
+          <td>
+            <input type="checkbox" class="history-row-chk" data-id="${escapeHtml(r.id)}" ${checked} aria-label="Select ${escapeHtml(r.sampleName)}" />
+          </td>
+          <td>
+            ${
+              r.thumbnail
+                ? `<img src="${r.thumbnail}" alt="Droplet thumbnail" class="thumb-img" />`
+                : '<span class="muted-text">—</span>'
+            }
+          </td>
+          <td>
+            <strong>${escapeHtml(r.sampleName)}</strong><br />
+            <span class="muted-text">${escapeHtml(r.material)}</span>
+            ${r.notes ? `<div class="muted-text">${escapeHtml(r.notes)}</div>` : ''}
+          </td>
+          <td><span class="muted-text">${escapeHtml(r.dateFormatted)}</span></td>
+          <td class="mono">${r.leftAngle.toFixed(1)}°</td>
+          <td class="mono">${r.rightAngle.toFixed(1)}°</td>
+          <td class="mono"><strong>${r.avgAngle.toFixed(1)}°</strong></td>
+          <td><span class="class-badge ${escapeHtml(r.badgeClass || 'badge-neutral')}">${escapeHtml(r.classificationShort || r.classificationLabel)}</span></td>
+          <td class="mono">${escapeHtml(dims)}</td>
+          <td>
+            <button type="button" class="btn btn-xs btn-ghost btn-del-record" data-id="${escapeHtml(r.id)}">Delete</button>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  tbody.querySelectorAll('.history-row-chk').forEach((chk) => {
+    chk.addEventListener('change', (e) => {
+      const id = e.target.dataset.id;
+      if (e.target.checked) state.selectedCompareIds.add(id);
+      else state.selectedCompareIds.delete(id);
+      updateCompareButton();
+    });
+  });
+
+  tbody.querySelectorAll('.btn-del-record').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      const id = e.target.dataset.id;
+      state.selectedCompareIds.delete(id);
+      state.history = deleteExperimentRecord(id);
+      renderHistory();
+    });
+  });
+
+  updateCompareButton();
+}
+
+function updateCompareButton() {
+  const count = state.selectedCompareIds.size;
+  $('selectedCompareCount').textContent = String(count);
+  $('btnCompareSelected').disabled = count < 2;
+}
+
+function renderComparison() {
+  const selected = state.history.filter((r) => state.selectedCompareIds.has(r.id));
+  if (selected.length < 2) return;
+
+  const stats = computeStats(selected.map((r) => r.avgAngle));
+  $('comparisonStats').innerHTML = `
+    <div class="comp-stat"><span>Samples Compared</span><strong>${stats.count}</strong></div>
+    <div class="comp-stat"><span>Mean Contact Angle</span><strong>${stats.mean.toFixed(1)}°</strong></div>
+    <div class="comp-stat"><span>Std. Deviation</span><strong>±${stats.std.toFixed(2)}°</strong></div>
+    <div class="comp-stat"><span>Min / Max</span><strong>${stats.min.toFixed(1)}° – ${stats.max.toFixed(1)}°</strong></div>
+  `;
+
+  $('comparisonChart').innerHTML = selected
+    .map((r) => {
+      const pct = Math.max(2, Math.min(100, (r.avgAngle / 180) * 100));
+      const color =
+        r.avgAngle < 89.5 ? '#2563eb' : r.avgAngle <= 90.5 ? '#d97706' : '#0d9488';
+      return `
+        <div class="comp-bar-row">
+          <div title="${escapeHtml(r.sampleName)}">
+            <strong>${escapeHtml(r.sampleName)}</strong>
+            <div class="muted-text">${escapeHtml(r.material)}</div>
+          </div>
+          <div class="comp-bar-track">
+            <div class="comp-bar-value" style="width:${pct}%; background:${color};"></div>
+          </div>
+          <div class="mono"><strong>${r.avgAngle.toFixed(1)}°</strong></div>
+        </div>
+      `;
+    })
+    .join('');
+
+  $('comparisonPanel').classList.remove('hidden');
+}
+
+/* ==================== INITIALIZATION & EVENTS ==================== */
+
+function init() {
+  camera = new CameraController($('liveVideo'));
+
+  canvasCtrl = new DropletCanvasController($('measurementCanvas'), {
+    onManualChange: () => {
+      if (state.mode === 'manual') recalcManual();
+    },
+    onCalibrationLineChange: (_p1, _p2, pxDist) => {
+      state.calibPxDist = pxDist;
+      $('calibPxSpan').textContent = `${pxDist.toFixed(1)} px`;
+    },
+    onZoomChange: (z) => {
+      $('zoomReadout').textContent = `${Math.round(z * 100)}%`;
+    },
+  });
+
+  window.addEventListener('resize', () => canvasCtrl.resizeToContainer());
+  canvasCtrl.resizeToContainer();
+
+  // Eagerly start loading OpenCV.js in background
+  ensureOpenCV((msg) => setCvStatus('loading', msg))
+    .then((cv) => {
+      state.cv = cv;
+      setCvStatus('ready', 'OpenCV.js Ready');
+    })
+    .catch((err) => {
+      setCvStatus('error', 'OpenCV Load Failed');
+      console.error(err);
+    });
+
+  // Tab navigation
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.tab;
+      document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${target}`));
+      if (target === 'analyzer') {
+        setTimeout(() => canvasCtrl.resizeToContainer(), 20);
+      }
+    });
+  });
+
+  // Mode toggle
+  $('btnModeAuto').addEventListener('click', () => setMeasurementMode('auto'));
+  $('btnModeManual').addEventListener('click', () => setMeasurementMode('manual'));
+  $('btnSwitchManualFromWarn').addEventListener('click', () => setMeasurementMode('manual'));
+
+  // Camera buttons
+  $('btnLiveCamera').addEventListener('click', async () => {
+    $('cameraPanel').classList.remove('hidden');
+    $('cameraMetaLabel').textContent = 'Requesting camera permission…';
+    try {
+      const info = await camera.start();
+      $('cameraMetaLabel').textContent = `${info.label} (${info.width}×${info.height})`;
+      $('btnSwitchCamera').disabled = !info.hasMultipleCameras;
+      $('btnFreezeCamera').textContent = 'Freeze';
+    } catch (err) {
+      $('cameraMetaLabel').textContent = err.message;
+      alert(
+        `Could not start live camera: ${err.message}\n\nNote: Android mobile browsers require HTTPS (or localhost) for live WebRTC camera access. You can also use "Upload Photo / Video" to capture directly via the Android system camera.`
+      );
+    }
+  });
+
+  $('btnCapturePhoto').addEventListener('click', () => {
+    try {
+      const frame = camera.captureFrameCanvas();
+      loadCanvasIntoAnalyzer(frame, `Sample ${state.history.length + 1}`, '');
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
+  $('btnFreezeCamera').addEventListener('click', () => {
+    const frozen = camera.toggleFreeze();
+    $('btnFreezeCamera').textContent = frozen ? 'Resume' : 'Freeze';
+  });
+
+  $('btnSwitchCamera').addEventListener('click', async () => {
+    try {
+      const info = await camera.switchCamera();
+      $('cameraMetaLabel').textContent = `${info.label} (${info.width}×${info.height})`;
+    } catch (err) {
+      alert(`Unable to switch camera: ${err.message}`);
+    }
+  });
+
+  $('btnRecordVideo').addEventListener('click', () => {
+    if (!camera.isRecording) {
+      try {
+        camera.startRecording((blob) => {
+          $('recordingIndicator').classList.add('hidden');
+          $('btnRecordVideo').textContent = 'Record Video';
+          openVideoInScrubber(blob);
+        });
+        $('recordingIndicator').classList.remove('hidden');
+        $('btnRecordVideo').textContent = 'Stop Recording';
+      } catch (err) {
+        alert(err.message);
+      }
+    } else {
+      camera.stopRecording();
+    }
+  });
+
+  $('btnCloseCamera').addEventListener('click', () => {
+    camera.stop();
+    $('cameraPanel').classList.add('hidden');
+    $('recordingIndicator').classList.add('hidden');
+    $('btnRecordVideo').textContent = 'Record Video';
+  });
+
+  // Video frame extraction
+  $('btnExtractVideoFrame').addEventListener('click', () => {
+    const v = $('playbackVideo');
+    if (!v.videoWidth || !v.videoHeight) {
+      alert('Video frame is not ready yet. Play or seek to a frame first.');
+      return;
+    }
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth;
+    c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    loadCanvasIntoAnalyzer(c, `Video Frame #${state.history.length + 1}`, '');
+  });
+
+  $('btnCloseVideoScrubber').addEventListener('click', () => {
+    $('videoScrubberPanel').classList.add('hidden');
+  });
+
+  // File upload (image or video)
+  $('fileUploadInput').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.type.startsWith('video/')) {
+      openVideoInScrubber(file);
+    } else {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        c.getContext('2d').drawImage(img, 0, 0);
+        loadCanvasIntoAnalyzer(c, file.name.replace(/\.[^.]+$/, ''), '');
+        URL.revokeObjectURL(url);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        alert('Could not decode selected image file.');
+      };
+      img.src = url;
+    }
+    e.target.value = '';
+  });
+
+  // Sample loader
+  $('sampleSelect').addEventListener('change', (e) => {
+    const id = e.target.value;
+    if (!id) return;
+    const spec = SAMPLE_DROPS.find((s) => s.id === id);
+    if (spec) {
+      const sampleCanvas = renderLabSampleCanvas(spec);
+      loadCanvasIntoAnalyzer(sampleCanvas, spec.label, spec.material);
+    }
+    e.target.value = '';
+  });
+
+  // Canvas editing & calibration buttons
+  $('btnReanalyze').addEventListener('click', () => {
+    if (state.mode === 'manual') recalcManual();
+    else runAutoAnalysis();
+  });
+
+  $('btnToggleCrop').addEventListener('click', () => {
+    exitSubToolModes();
+    canvasCtrl.setToolMode('crop');
+    $('btnToggleCrop').classList.add('hidden');
+    $('btnApplyCrop').classList.remove('hidden');
+    $('btnCancelCrop').classList.remove('hidden');
+  });
+
+  $('btnApplyCrop').addEventListener('click', () => {
+    canvasCtrl.applyCrop();
+    exitSubToolModes();
+    setMeasurementMode(state.mode);
+  });
+
+  $('btnCancelCrop').addEventListener('click', () => {
+    exitSubToolModes();
+    canvasCtrl.setToolMode(state.mode === 'manual' ? 'manual' : 'view');
+  });
+
+  $('btnResetCrop').addEventListener('click', () => {
+    exitSubToolModes();
+    canvasCtrl.resetCropToOriginal();
+    setMeasurementMode(state.mode);
+  });
+
+  $('btnToggleCalibrate').addEventListener('click', () => {
+    const isCalibOpen = !$('calibrationBar').classList.contains('hidden');
+    if (isCalibOpen) {
+      $('calibrationBar').classList.add('hidden');
+      canvasCtrl.setToolMode(state.mode === 'manual' ? 'manual' : 'view');
+    } else {
+      exitSubToolModes();
+      $('calibrationBar').classList.remove('hidden');
+      canvasCtrl.setToolMode('calibrate');
+    }
+  });
+
+  $('btnApplyCalibration').addEventListener('click', () => {
+    const mm = parseFloat($('calibMmInput').value);
+    if (!Number.isFinite(mm) || mm <= 0 || state.calibPxDist <= 1) {
+      alert('Draw the yellow calibration line across a valid pixel distance and enter a positive mm value.');
+      return;
+    }
+    state.pxPerMm = state.calibPxDist / mm;
+    $('calibrationBar').classList.add('hidden');
+    setMeasurementMode(state.mode);
+  });
+
+  $('btnClearCalibration').addEventListener('click', () => {
+    state.pxPerMm = null;
+    $('calibrationBar').classList.add('hidden');
+    setMeasurementMode(state.mode);
+  });
+
+  // Zoom controls
+  $('btnZoomIn').addEventListener('click', () => canvasCtrl.setZoom(canvasCtrl.zoom * 1.25));
+  $('btnZoomOut').addEventListener('click', () => canvasCtrl.setZoom(canvasCtrl.zoom * 0.8));
+  $('btnResetView').addEventListener('click', () => canvasCtrl.resetView());
+
+  // Layer toggles
+  ['chkOutline', 'chkBaseline', 'chkTangents', 'chkLabels', 'chkOriginalOnly'].forEach((id) => {
+    $(id).addEventListener('change', () => {
+      canvasCtrl.setLayers({
+        outline: $('chkOutline').checked,
+        baseline: $('chkBaseline').checked,
+        tangents: $('chkTangents').checked,
+        labels: $('chkLabels').checked,
+        originalOnly: $('chkOriginalOnly').checked,
+      });
+    });
+  });
+
+  // Brightness, Contrast & Polarity adjustments
+  const onAdjustInput = () => {
+    const b = parseInt($('rngBrightness').value, 10);
+    const c = parseInt($('rngContrast').value, 10);
+    $('valBrightness').textContent = String(b);
+    $('valContrast').textContent = String(c);
+    canvasCtrl.setAdjustments(b, c);
+    if (state.mode === 'auto' && canvasCtrl.hasImage()) {
+      clearTimeout(adjustDebounce);
+      adjustDebounce = setTimeout(() => runAutoAnalysis(), 180);
+    }
+  };
+  $('rngBrightness').addEventListener('input', onAdjustInput);
+  $('rngContrast').addEventListener('input', onAdjustInput);
+  $('selPolarity').addEventListener('change', () => {
+    if (state.mode === 'auto' && canvasCtrl.hasImage()) runAutoAnalysis();
+  });
+
+  $('btnResetAdjust').addEventListener('click', () => {
+    $('rngBrightness').value = '0';
+    $('rngContrast').value = '0';
+    $('selPolarity').value = 'auto';
+    onAdjustInput();
+  });
+
+  // Download PNG
+  $('btnDownloadPNG').addEventListener('click', () => {
+    const url = canvasCtrl.exportAnnotatedDataURL(1200);
+    if (!url) return;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `droplet-contact-angle-${Date.now()}.png`;
+    a.click();
+  });
+
+  // Save Experiment History
+  $('saveExperimentForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const m = state.currentMeasurement;
+    if (!m || !Number.isFinite(m.avgAngle)) return;
+
+    const now = new Date();
+    const thumbCanvasUrl = canvasCtrl.exportAnnotatedDataURL(320, 'image/jpeg', 0.8);
+    // Convert PNG thumbnail to compact JPEG for localStorage efficiency
+    const record = {
+      id: `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestampIso: now.toISOString(),
+      dateFormatted: now.toLocaleString(),
+      sampleName: $('inpSampleName').value.trim() || `Sample ${state.history.length + 1}`,
+      material: $('inpMaterial').value.trim() || 'Unspecified',
+      notes: $('inpNotes').value.trim(),
+      leftAngle: m.leftAngle,
+      rightAngle: m.rightAngle,
+      avgAngle: m.avgAngle,
+      classificationLabel: m.classification.label,
+      classificationShort: m.classification.shortLabel,
+      badgeClass: m.classification.badgeClass,
+      mode: m.mode,
+      confidence: m.confidence ?? null,
+      baseWidthPx: m.baseWidthPx ?? null,
+      baseWidthMm: m.baseWidthMm ?? null,
+      heightMm: m.heightMm ?? null,
+      volumeUl: m.volumeUl ?? null,
+      pxPerMm: state.pxPerMm,
+      thumbnail: thumbCanvasUrl,
+    };
+
+    state.history = addExperimentRecord(record);
+    renderHistory();
+    $('saveFeedback').textContent = `Saved "${record.sampleName}" (${record.avgAngle.toFixed(1)}°) to History.`;
+    setTimeout(() => {
+      $('saveFeedback').textContent = '';
+    }, 3500);
+  });
+
+  // History actions
+  $('chkSelectAllHistory').addEventListener('change', (e) => {
+    state.selectedCompareIds.clear();
+    if (e.target.checked) {
+      state.history.forEach((r) => state.selectedCompareIds.add(r.id));
+    }
+    renderHistory();
+  });
+
+  $('btnCompareSelected').addEventListener('click', renderComparison);
+  $('btnCloseComparison').addEventListener('click', () => $('comparisonPanel').classList.add('hidden'));
+
+  $('btnExportCSV').addEventListener('click', () => {
+    try {
+      exportHistoryAsCSV(state.history);
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
+  $('btnExportPDF').addEventListener('click', async () => {
+    try {
+      await exportHistoryAsPDF(state.history);
+    } catch (err) {
+      alert(`PDF export error: ${err.message}`);
+    }
+  });
+
+  $('btnClearHistory').addEventListener('click', () => {
+    if (!state.history.length) return;
+    if (confirm('Clear all saved contact angle experiments?')) {
+      state.selectedCompareIds.clear();
+      state.history = clearExperimentHistory();
+      $('comparisonPanel').classList.add('hidden');
+      renderHistory();
+    }
+  });
+
+  renderHistory();
+}
+
+document.addEventListener('DOMContentLoaded', init);

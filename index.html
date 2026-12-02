@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1d4ed8" />
+  <title>Contact Angle Analyzer – Water Droplet Measurement</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
+            <path d="M16 4C16 4 7 13.5 7 19.5C7 24.47 11.03 28 16 28C20.97 28 25 24.47 25 19.5C25 13.5 16 4 16 4Z" stroke="currentColor" stroke-width="2.2" fill="rgba(37,99,235,0.14)"/>
+            <line x1="3" y1="27" x2="29" y2="27" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <line x1="9" y1="27" x2="15" y2="17" stroke="#f97316" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Contact Angle Analyzer</h1>
+          <p class="subtitle">Water Droplet Measurement &amp; Wettability Lab</p>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary sections">
+        <button type="button" class="nav-tab active" data-tab="analyzer">Analyzer</button>
+        <button type="button" class="nav-tab" data-tab="history">
+          History <span id="historyBadge" class="pill-count">0</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="guide">Science Guide</button>
+      </nav>
+
+      <div class="engine-status" id="cvStatusPill" title="OpenCV.js Computer Vision Engine Status">
+        <span class="status-dot loading" id="cvStatusDot"></span>
+        <span id="cvStatusText">Loading OpenCV.js…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- TAB 1: ANALYZER WORKSPACE -->
+    <section id="tab-analyzer" class="tab-panel active">
+      <!-- Top Acquisition & Mode Bar -->
+      <div class="toolbar-card">
+        <div class="acquisition-actions">
+          <button type="button" id="btnLiveCamera" class="btn btn-primary btn-lg">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+            LIVE CAMERA
+          </button>
+
+          <label class="btn btn-secondary btn-lg file-btn" for="fileUploadInput">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            Upload Photo / Video
+            <input type="file" id="fileUploadInput" accept="image/*,video/*" hidden />
+          </label>
+
+          <div class="sample-dropdown-wrap">
+            <label for="sampleSelect" class="sr-only">Load test droplet sample</label>
+            <select id="sampleSelect" class="select-control" aria-label="Load lab test image">
+              <option value="">Load Lab Sample Image…</option>
+              <option value="hydrophilic-glass">Sample: Clean Glass (Hydrophilic)</option>
+              <option value="neutral-pmma">Sample: PMMA Acrylic (Neutral)</option>
+              <option value="hydrophobic-ptfe">Sample: PTFE Teflon (Hydrophobic)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="mode-switch-group" role="group" aria-label="Measurement mode">
+          <button type="button" id="btnModeAuto" class="mode-btn active">Auto Detect (OpenCV)</button>
+          <button type="button" id="btnModeManual" class="mode-btn">Manual Mode</button>
+        </div>
+      </div>
+
+      <div class="workspace-grid">
+        <!-- LEFT / TOP: STAGE (Camera / Video Scrubber / Interactive Measurement Canvas) -->
+        <div class="stage-column">
+          <!-- Live Camera Panel (Hidden until LIVE CAMERA clicked) -->
+          <div id="cameraPanel" class="card camera-panel hidden">
+            <div class="card-header-row">
+              <span class="card-title">Live Camera Feed</span>
+              <span id="cameraMetaLabel" class="muted-text">Initializing…</span>
+            </div>
+            <div class="video-viewport">
+              <video id="liveVideo" autoplay playsinline muted></video>
+              <div class="camera-horizon-guide" aria-hidden="true">
+                <div class="horizon-line"></div>
+                <span>Align flat surface baseline with guide</span>
+              </div>
+              <div id="recordingIndicator" class="rec-badge hidden">● REC</div>
+            </div>
+            <div class="camera-controls">
+              <button type="button" id="btnCapturePhoto" class="btn btn-primary">
+                Capture Droplet
+              </button>
+              <button type="button" id="btnFreezeCamera" class="btn btn-outline">
+                Freeze
+              </button>
+              <button type="button" id="btnRecordVideo" class="btn btn-outline">
+                Record Video
+              </button>
+              <button type="button" id="btnSwitchCamera" class="btn btn-outline">
+                Switch Cam
+              </button>
+              <button type="button" id="btnCloseCamera" class="btn btn-ghost">
+                Close
+              </button>
+            </div>
+          </div>
+
+          <!-- Video Frame Scrubber (Shown when user records or uploads a video) -->
+          <div id="videoScrubberPanel" class="card hidden">
+            <div class="card-header-row">
+              <span class="card-title">Video Deposition Frame Selector</span>
+              <button type="button" id="btnCloseVideoScrubber" class="btn btn-xs btn-ghost">Dismiss</button>
+            </div>
+            <div class="video-viewport small-video">
+              <video id="playbackVideo" controls playsinline></video>
+            </div>
+            <div class="scrubber-actions">
+              <span class="muted-text">Pause or scrub to the exact moment after syringe deposition:</span>
+              <button type="button" id="btnExtractVideoFrame" class="btn btn-primary">
+                Analyze Current Frame
+              </button>
+            </div>
+          </div>
+
+          <!-- Main Measurement Canvas Card -->
+          <div class="card canvas-card">
+            <div class="canvas-topbar">
+              <div class="canvas-tools-left">
+                <button type="button" id="btnReanalyze" class="btn btn-primary btn-sm" disabled>
+                  Detect &amp; Measure
+                </button>
+                <button type="button" id="btnToggleCrop" class="btn btn-outline btn-sm" disabled>
+                  Crop
+                </button>
+                <button type="button" id="btnApplyCrop" class="btn btn-primary btn-sm hidden">
+                  Apply Crop
+                </button>
+                <button type="button" id="btnCancelCrop" class="btn btn-ghost btn-sm hidden">
+                  Cancel
+                </button>
+                <button type="button" id="btnResetCrop" class="btn btn-ghost btn-sm" disabled title="Restore uncropped image">
+                  Reset Crop
+                </button>
+                <button type="button" id="btnToggleCalibrate" class="btn btn-outline btn-sm" disabled>
+                  Calibrate (px→mm)
+                </button>
+              </div>
+
+              <div class="zoom-controls">
+                <button type="button" id="btnZoomOut" class="btn btn-icon" title="Zoom Out" aria-label="Zoom out" disabled>−</button>
+                <span id="zoomReadout" class="zoom-label">100%</span>
+                <button type="button" id="btnZoomIn" class="btn btn-icon" title="Zoom In" aria-label="Zoom in" disabled>+</button>
+                <button type="button" id="btnResetView" class="btn btn-xs btn-ghost" disabled>Fit</button>
+              </div>
+            </div>
+
+            <!-- Calibration Sub-bar -->
+            <div id="calibrationBar" class="sub-banner calib-banner hidden">
+              <div>
+                <strong>Calibration:</strong> Drag the yellow endpoints across a known length (e.g. 22G syringe needle = 0.72 mm).
+                Measured span: <span id="calibPxSpan" class="mono">0.0 px</span>
+              </div>
+              <div class="calib-input-group">
+                <label for="calibMmInput">Known (mm):</label>
+                <input type="number" id="calibMmInput" value="0.72" step="0.01" min="0.05" />
+                <button type="button" id="btnApplyCalibration" class="btn btn-primary btn-sm">Set Scale</button>
+                <button type="button" id="btnClearCalibration" class="btn btn-ghost btn-sm">Clear</button>
+              </div>
+            </div>
+
+            <!-- Manual Mode Sub-bar -->
+            <div id="manualHintBar" class="sub-banner manual-banner hidden">
+              <strong>Manual Mode:</strong> Drag <b>L</b> &amp; <b>R</b> to the three-phase contact points on the surface baseline, and <b>TL</b> / <b>TR</b> along the droplet rim tangents. A 3× magnifier appears while dragging.
+            </div>
+
+            <!-- Canvas Viewport -->
+            <div class="canvas-viewport" id="canvasViewport">
+              <canvas id="measurementCanvas"></canvas>
+              <div id="canvasEmptyState" class="empty-state">
+                <svg viewBox="0 0 64 64" width="54" height="54" fill="none" stroke="#94a3b8" stroke-width="2">
+                  <path d="M32 10C32 10 14 28 14 40C14 49.94 22.06 56 32 56C41.94 56 50 49.94 50 40C50 28 32 10 32 10Z" fill="#eff6ff"/>
+                  <line x1="8" y1="54" x2="56" y2="54" stroke="#2563eb" stroke-width="2.5" stroke-linecap="round"/>
+                </svg>
+                <h3>No Droplet Image Loaded</h3>
+                <p>Tap <strong>LIVE CAMERA</strong> to photograph a droplet right after syringe deposition, upload an image/video from your gallery, or load a sample droplet above.</p>
+              </div>
+            </div>
+
+            <!-- Layer Toggles & Image Adjustments Footer -->
+            <div class="canvas-bottombar">
+              <div class="layer-toggles">
+                <label class="check-chip"><input type="checkbox" id="chkOutline" checked /> Outline</label>
+                <label class="check-chip"><input type="checkbox" id="chkBaseline" checked /> Baseline</label>
+                <label class="check-chip"><input type="checkbox" id="chkTangents" checked /> Tangents</label>
+                <label class="check-chip"><input type="checkbox" id="chkLabels" checked /> Angle Labels</label>
+                <label class="check-chip"><input type="checkbox" id="chkOriginalOnly" /> Original Photo</label>
+              </div>
+
+              <div class="adjust-controls">
+                <label class="slider-field">
+                  <span>Brightness <strong id="valBrightness">0</strong></span>
+                  <input type="range" id="rngBrightness" min="-60" max="60" value="0" />
+                </label>
+                <label class="slider-field">
+                  <span>Contrast <strong id="valContrast">0</strong></span>
+                  <input type="range" id="rngContrast" min="-60" max="80" value="0" />
+                </label>
+                <label class="polarity-field">
+                  <span>Polarity</span>
+                  <select id="selPolarity" class="select-control select-sm">
+                    <option value="auto">Auto</option>
+                    <option value="dark">Dark Drop</option>
+                    <option value="bright">Bright Drop</option>
+                  </select>
+                </label>
+                <button type="button" id="btnResetAdjust" class="btn btn-xs btn-ghost">Reset</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- RIGHT / BOTTOM: RESULTS DASHBOARD & EXPERIMENT SAVE -->
+        <aside class="dashboard-column">
+          <!-- Warning Banner -->
+          <div id="warningBanner" class="alert alert-warning hidden" role="alert">
+            <div class="alert-title">Detection Quality Warning</div>
+            <ul id="warningList"></ul>
+            <button type="button" id="btnSwitchManualFromWarn" class="btn btn-sm btn-outline">
+              Refine in Manual Mode
+            </button>
+          </div>
+
+          <!-- Measurement KPI Card -->
+          <div class="card results-card">
+            <div class="card-header-row">
+              <h2 class="card-title">Results Dashboard</h2>
+              <span id="modeBadge" class="tag-pill">Ready</span>
+            </div>
+
+            <div class="kpi-hero">
+              <div class="kpi-avg-label">Average Contact Angle <span class="formula-hint">((L + R) / 2)</span></div>
+              <div class="kpi-avg-value" id="resAvgAngle">—°</div>
+            </div>
+
+            <div class="kpi-pair">
+              <div class="kpi-box left-box">
+                <span class="kpi-label">Left Contact Angle (θ<sub>L</sub>)</span>
+                <span class="kpi-num" id="resLeftAngle">—°</span>
+              </div>
+              <div class="kpi-box right-box">
+                <span class="kpi-label">Right Contact Angle (θ<sub>R</sub>)</span>
+                <span class="kpi-num" id="resRightAngle">—°</span>
+              </div>
+            </div>
+
+            <!-- Surface Classification Indicator -->
+            <div class="classification-box" id="classificationBox">
+              <div class="class-header">
+                <span class="class-badge badge-neutral" id="classBadge">Awaiting Measurement</span>
+              </div>
+              <p class="class-desc" id="classDesc">
+                Capture or upload a droplet image to evaluate hydrophilic (&lt; 90°), neutral (= 90°), or hydrophobic (&gt; 90°) wetting.
+              </p>
+
+              <!-- 0–180° Wettability Spectrum Bar -->
+              <div class="spectrum-wrap" aria-label="Wettability spectrum 0 to 180 degrees">
+                <div class="spectrum-bar">
+                  <div class="spec-zone spec-hydrophilic"></div>
+                  <div class="spec-zone spec-neutral"></div>
+                  <div class="spec-zone spec-hydrophobic"></div>
+                  <div class="spectrum-marker hidden" id="spectrumMarker"></div>
+                </div>
+                <div class="spectrum-ticks">
+                  <span>0° Hydrophilic</span>
+                  <span>90°</span>
+                  <span>180° Hydrophobic</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Confidence & Physical Dimensions -->
+            <div class="metrics-meta-grid">
+              <div class="meta-cell">
+                <span class="meta-label">Detection Confidence</span>
+                <div class="confidence-row">
+                  <div class="conf-bar-track">
+                    <div class="conf-bar-fill" id="confBarFill" style="width: 0%"></div>
+                  </div>
+                  <strong id="resConfidence">—</strong>
+                </div>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">Scale Calibration</span>
+                <strong id="resCalibration" class="mono">Not calibrated (px only)</strong>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">Base Diameter</span>
+                <strong id="resBaseWidth" class="mono">—</strong>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">Height / Est. Vol.</span>
+                <strong id="resHeightVol" class="mono">—</strong>
+              </div>
+            </div>
+
+            <div class="result-download-row">
+              <button type="button" id="btnDownloadPNG" class="btn btn-outline btn-sm" disabled>
+                Download Annotated PNG
+              </button>
+            </div>
+          </div>
+
+          <!-- Save Experiment Card -->
+          <div class="card save-card">
+            <h2 class="card-title">Save to Experiment History</h2>
+            <form id="saveExperimentForm" class="save-form">
+              <div class="form-row">
+                <label for="inpSampleName">Sample Name</label>
+                <input type="text" id="inpSampleName" placeholder="e.g. Glass Slide #3 - Treated" required />
+              </div>
+              <div class="form-row">
+                <label for="inpMaterial">Surface Material</label>
+                <input type="text" id="inpMaterial" list="materialPresets" placeholder="e.g. Borosilicate Glass, PTFE" required />
+                <datalist id="materialPresets">
+                  <option value="Borosilicate Glass"></option>
+                  <option value="Oxygen-Plasma Treated Glass"></option>
+                  <option value="Silicon Wafer"></option>
+                  <option value="PDMS Silicone"></option>
+                  <option value="PMMA Acrylic"></option>
+                  <option value="PTFE (Teflon)"></option>
+                  <option value="Polystyrene"></option>
+                  <option value="Aluminum Alloy"></option>
+                  <option value="Plant Leaf Cuticle"></option>
+                </datalist>
+              </div>
+              <div class="form-row">
+                <label for="inpNotes">Notes (optional)</label>
+                <input type="text" id="inpNotes" placeholder="e.g. 5 µL DI water, 22 °C" />
+              </div>
+              <button type="submit" id="btnSaveExperiment" class="btn btn-primary btn-full" disabled>
+                Save Measurement
+              </button>
+            </form>
+            <div id="saveFeedback" class="save-feedback" aria-live="polite"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: EXPERIMENT HISTORY & COMPARISON -->
+    <section id="tab-history" class="tab-panel">
+      <div class="card history-header-card">
+        <div>
+          <h2>Experiment History &amp; Comparison</h2>
+          <p class="muted-text">Select 2 or more records to compare wetting behavior, or export laboratory reports.</p>
+        </div>
+        <div class="history-export-actions">
+          <button type="button" id="btnCompareSelected" class="btn btn-outline" disabled>
+            Compare Selected (<span id="selectedCompareCount">0</span>)
+          </button>
+          <button type="button" id="btnExportCSV" class="btn btn-secondary">Export CSV</button>
+          <button type="button" id="btnExportPDF" class="btn btn-primary">Export PDF</button>
+          <button type="button" id="btnClearHistory" class="btn btn-ghost">Clear All</button>
+        </div>
+      </div>
+
+      <!-- Comparison Panel -->
+      <div id="comparisonPanel" class="card comparison-card hidden">
+        <div class="card-header-row">
+          <h3>Multi-Sample Comparison</h3>
+          <button type="button" id="btnCloseComparison" class="btn btn-xs btn-ghost">Close</button>
+        </div>
+        <div id="comparisonStats" class="comp-stats-grid"></div>
+        <div id="comparisonChart" class="comp-chart"></div>
+      </div>
+
+      <!-- History Table / Cards -->
+      <div class="card history-list-card">
+        <div id="historyEmpty" class="empty-state compact-empty">
+          <p>No saved measurements yet. Measure a water droplet in the <strong>Analyzer</strong> tab and click <strong>Save Measurement</strong>.</p>
+        </div>
+        <div class="table-responsive" id="historyTableWrap">
+          <table class="history-table">
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="chkSelectAllHistory" aria-label="Select all records" /></th>
+                <th>Preview</th>
+                <th>Sample &amp; Material</th>
+                <th>Date / Time</th>
+                <th>Left</th>
+                <th>Right</th>
+                <th>Average</th>
+                <th>Classification</th>
+                <th>Dimensions</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="historyTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: SCIENTIFIC GUIDE -->
+    <section id="tab-guide" class="tab-panel">
+      <div class="guide-grid">
+        <article class="card guide-card">
+          <h2>Understanding Contact Angle &amp; Surface Wettability</h2>
+          <p>
+            The <strong>static contact angle (θ)</strong> is the angle formed at the three-phase contact line where a liquid droplet (water), a solid substrate, and surrounding vapor/air meet. It is governed thermodynamically by <strong>Young’s Equation</strong>:
+          </p>
+          <div class="equation-box">
+            γ<sub>SV</sub> = γ<sub>SL</sub> + γ<sub>LV</sub> · cos(θ)
+          </div>
+          <p>
+            Here γ<sub>SV</sub>, γ<sub>SL</sub>, and γ<sub>LV</sub> represent the solid–vapor, solid–liquid, and liquid–vapor interfacial tensions.
+          </p>
+
+          <div class="regime-cards">
+            <div class="regime-item hydrophilic">
+              <h3>θ &lt; 90° — Hydrophilic Surface</h3>
+              <p>High surface energy. Adhesive forces between water and the solid exceed cohesive forces within water, causing the droplet to spread and wet the surface (e.g., clean glass, plasma-treated silicon).</p>
+            </div>
+            <div class="regime-item neutral">
+              <h3>θ = 90° — Approximately Neutral Wetting</h3>
+              <p>The crossover threshold between wetting and non-wetting behavior, where spreading and beading forces are balanced (typical of moderately hydrophobic polymers such as clean PMMA or polycarbonate).</p>
+            </div>
+            <div class="regime-item hydrophobic">
+              <h3>θ &gt; 90° — Hydrophobic Surface</h3>
+              <p>Low surface energy. Water beads into a compact dome to minimize solid–liquid contact (e.g., PTFE/Teflon, silicone, wax-coated leaves). Angles above <strong>150°</strong> indicate superhydrophobicity.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="card guide-card">
+          <h2>Smartphone &amp; Syringe Lab Protocol</h2>
+          <ol class="protocol-list">
+            <li><strong>Level Stage:</strong> Place the flat solid sample on a horizontal table or stage. Align the camera lens at the exact horizontal level of the substrate surface (side-on view, not looking down from above).</li>
+            <li><strong>Diffuse Backlighting:</strong> Place a white sheet of paper or frosted LED backlight behind the droplet. High contrast between the dark droplet silhouette and bright background yields &gt;90% detection confidence.</li>
+            <li><strong>Syringe Deposition:</strong> Deposit a small 2–10 µL deionized water droplet gently using a syringe needle. Tap <strong>LIVE CAMERA</strong> and capture immediately once the droplet settles.</li>
+            <li><strong>Calibration (Optional):</strong> Keep the syringe needle tip (e.g., 22G = 0.72 mm OD) in frame or include a millimeter scale, then use <strong>Calibrate (px→mm)</strong> to calculate base diameter, height, and volume.</li>
+            <li><strong>Verify &amp; Refine:</strong> Inspect the overlaid cyan outline, blue baseline, and orange/green tangent rays. If surface reflections or lighting introduce error, switch to <strong>Manual Mode</strong> and use the 3× touch magnifier.</li>
+          </ol>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
