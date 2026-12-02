@@ -3,6 +3,7 @@ import { analyzeDropletWithOpenCV } from './droplet-cv.js';
 import { computeManualMetrics, computeStats } from './angle-math.js';
 import { CameraController } from './camera.js';
 import { DropletCanvasController } from './canvas-renderer.js';
+import { VideoZoomController } from './video-zoom.js';
 import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js';
 import {
   loadHistory,
@@ -28,6 +29,8 @@ const state = {
 
 let camera = null;
 let canvasCtrl = null;
+let liveVideoZoom = null;
+let playbackVideoZoom = null;
 let adjustDebounce = null;
 
 function setCvStatus(status, text) {
@@ -244,6 +247,45 @@ function loadCanvasIntoAnalyzer(sourceCanvas, suggestedSampleName = '', suggeste
   }
 }
 
+function formatVideoTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00.0';
+  const mins = Math.floor(sec / 60);
+  const rem = (sec % 60).toFixed(1).padStart(4, '0');
+  return `${String(mins).padStart(2, '0')}:${rem}`;
+}
+
+function bindVideoZoomControls(zoomCtrl, { outId, inId, rngId, resetId, readoutId }) {
+  const rng = $(rngId);
+  const readout = $(readoutId);
+
+  const syncUi = (z) => {
+    rng.value = String(z);
+    readout.textContent = `${z.toFixed(1)}×`;
+  };
+
+  zoomCtrl.onZoomChange = syncUi;
+  $(outId).addEventListener('click', () => zoomCtrl.setZoom(zoomCtrl.zoom - 0.25));
+  $(inId).addEventListener('click', () => zoomCtrl.setZoom(zoomCtrl.zoom + 0.25));
+  rng.addEventListener('input', () => zoomCtrl.setZoom(parseFloat(rng.value)));
+  $(resetId).addEventListener('click', () => zoomCtrl.reset());
+  syncUi(1);
+}
+
+function updateHardwareZoomUI(zoomCaps) {
+  const group = $('hwZoomGroup');
+  if (!zoomCaps) {
+    group.classList.add('hidden');
+    return;
+  }
+  const rng = $('rngHwZoom');
+  rng.min = String(zoomCaps.min);
+  rng.max = String(zoomCaps.max);
+  rng.step = String(zoomCaps.step);
+  rng.value = String(zoomCaps.current);
+  $('hwZoomReadout').textContent = `${Number(zoomCaps.current).toFixed(1)}×`;
+  group.classList.remove('hidden');
+}
+
 function openVideoInScrubber(blobOrFile) {
   if (state.videoObjectUrl) {
     URL.revokeObjectURL(state.videoObjectUrl);
@@ -251,6 +293,11 @@ function openVideoInScrubber(blobOrFile) {
   state.videoObjectUrl = URL.createObjectURL(blobOrFile);
   const playback = $('playbackVideo');
   playback.src = state.videoObjectUrl;
+  playback.currentTime = 0;
+  playbackVideoZoom?.reset();
+  $('btnVideoPlayPause').textContent = 'Play';
+  $('rngVideoSeek').value = '0';
+  $('videoTimeReadout').textContent = '00:00.0 / 00:00.0';
   $('videoScrubberPanel').classList.remove('hidden');
 }
 
@@ -379,6 +426,30 @@ function renderComparison() {
 
 function init() {
   camera = new CameraController($('liveVideo'));
+  liveVideoZoom = new VideoZoomController($('liveVideoViewport'), $('liveVideo'));
+  playbackVideoZoom = new VideoZoomController($('playbackVideoViewport'), $('playbackVideo'));
+
+  bindVideoZoomControls(liveVideoZoom, {
+    outId: 'btnCamZoomOut',
+    inId: 'btnCamZoomIn',
+    rngId: 'rngCamZoom',
+    resetId: 'btnCamZoomReset',
+    readoutId: 'camZoomReadout',
+  });
+
+  bindVideoZoomControls(playbackVideoZoom, {
+    outId: 'btnVidZoomOut',
+    inId: 'btnVidZoomIn',
+    rngId: 'rngVidZoom',
+    resetId: 'btnVidZoomReset',
+    readoutId: 'vidZoomReadout',
+  });
+
+  $('rngHwZoom').addEventListener('input', async (e) => {
+    const val = parseFloat(e.target.value);
+    $('hwZoomReadout').textContent = `${val.toFixed(1)}×`;
+    await camera.setHardwareZoom(val);
+  });
 
   canvasCtrl = new DropletCanvasController($('measurementCanvas'), {
     onManualChange: () => {
@@ -428,13 +499,16 @@ function init() {
   $('btnLiveCamera').addEventListener('click', async () => {
     $('cameraPanel').classList.remove('hidden');
     $('cameraMetaLabel').textContent = 'Requesting camera permission…';
+    liveVideoZoom.reset();
     try {
       const info = await camera.start();
       $('cameraMetaLabel').textContent = `${info.label} (${info.width}×${info.height})`;
       $('btnSwitchCamera').disabled = !info.hasMultipleCameras;
       $('btnFreezeCamera').textContent = 'Freeze';
+      updateHardwareZoomUI(info.zoomCaps);
     } catch (err) {
       $('cameraMetaLabel').textContent = err.message;
+      updateHardwareZoomUI(null);
       alert(
         `Could not start live camera: ${err.message}\n\nNote: Android mobile browsers require HTTPS (or localhost) for live WebRTC camera access. You can also use "Upload Photo / Video" to capture directly via the Android system camera.`
       );
@@ -443,7 +517,7 @@ function init() {
 
   $('btnCapturePhoto').addEventListener('click', () => {
     try {
-      const frame = camera.captureFrameCanvas();
+      const frame = liveVideoZoom.captureVisibleFrameCanvas();
       loadCanvasIntoAnalyzer(frame, `Sample ${state.history.length + 1}`, '');
     } catch (err) {
       alert(err.message);
@@ -457,8 +531,10 @@ function init() {
 
   $('btnSwitchCamera').addEventListener('click', async () => {
     try {
+      liveVideoZoom.reset();
       const info = await camera.switchCamera();
       $('cameraMetaLabel').textContent = `${info.label} (${info.width}×${info.height})`;
+      updateHardwareZoomUI(info.zoomCaps);
     } catch (err) {
       alert(`Unable to switch camera: ${err.message}`);
     }
@@ -484,26 +560,73 @@ function init() {
 
   $('btnCloseCamera').addEventListener('click', () => {
     camera.stop();
+    liveVideoZoom.reset();
+    updateHardwareZoomUI(null);
     $('cameraPanel').classList.add('hidden');
     $('recordingIndicator').classList.add('hidden');
     $('btnRecordVideo').textContent = 'Record Video';
   });
 
-  // Video frame extraction
-  $('btnExtractVideoFrame').addEventListener('click', () => {
-    const v = $('playbackVideo');
-    if (!v.videoWidth || !v.videoHeight) {
-      alert('Video frame is not ready yet. Play or seek to a frame first.');
-      return;
+  // Video playback transport & zoomed frame extraction
+  const playback = $('playbackVideo');
+  const syncVideoTimeUI = () => {
+    const dur = Number.isFinite(playback.duration) ? playback.duration : 0;
+    const cur = playback.currentTime || 0;
+    $('rngVideoSeek').max = String(dur || 1);
+    $('rngVideoSeek').value = String(cur);
+    $('videoTimeReadout').textContent = `${formatVideoTime(cur)} / ${formatVideoTime(dur)}`;
+  };
+
+  playback.addEventListener('loadedmetadata', syncVideoTimeUI);
+  playback.addEventListener('timeupdate', syncVideoTimeUI);
+  playback.addEventListener('ended', () => {
+    $('btnVideoPlayPause').textContent = 'Play';
+  });
+
+  $('btnVideoPlayPause').addEventListener('click', () => {
+    if (playback.paused) {
+      playback.play();
+      $('btnVideoPlayPause').textContent = 'Pause';
+    } else {
+      playback.pause();
+      $('btnVideoPlayPause').textContent = 'Play';
     }
-    const c = document.createElement('canvas');
-    c.width = v.videoWidth;
-    c.height = v.videoHeight;
-    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-    loadCanvasIntoAnalyzer(c, `Video Frame #${state.history.length + 1}`, '');
+  });
+
+  $('rngVideoSeek').addEventListener('input', (e) => {
+    if (Number.isFinite(playback.duration)) {
+      playback.currentTime = parseFloat(e.target.value);
+      syncVideoTimeUI();
+    }
+  });
+
+  $('btnVideoStepBack').addEventListener('click', () => {
+    playback.pause();
+    $('btnVideoPlayPause').textContent = 'Play';
+    playback.currentTime = Math.max(0, (playback.currentTime || 0) - 0.05);
+    syncVideoTimeUI();
+  });
+
+  $('btnVideoStepFwd').addEventListener('click', () => {
+    playback.pause();
+    $('btnVideoPlayPause').textContent = 'Play';
+    const maxT = Number.isFinite(playback.duration) ? playback.duration : Infinity;
+    playback.currentTime = Math.min(maxT, (playback.currentTime || 0) + 0.05);
+    syncVideoTimeUI();
+  });
+
+  $('btnExtractVideoFrame').addEventListener('click', () => {
+    try {
+      const frame = playbackVideoZoom.captureVisibleFrameCanvas();
+      loadCanvasIntoAnalyzer(frame, `Video Frame #${state.history.length + 1}`, '');
+    } catch (err) {
+      alert(err.message);
+    }
   });
 
   $('btnCloseVideoScrubber').addEventListener('click', () => {
+    playback.pause();
+    playbackVideoZoom.reset();
     $('videoScrubberPanel').classList.add('hidden');
   });
 

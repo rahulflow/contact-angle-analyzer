@@ -419,6 +419,65 @@ body {
   height: 100%;
   object-fit: contain;
   display: block;
+  will-change: transform;
+}
+
+.zoomable-viewport {
+  touch-action: none;
+  user-select: none;
+}
+
+.zoomable-viewport.is-zoomed {
+  cursor: grab;
+}
+
+.zoomable-viewport.is-zoomed:active {
+  cursor: grabbing;
+}
+
+.video-zoom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.video-zoom-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.video-zoom-group input[type="range"] {
+  width: 108px;
+  accent-color: var(--blue-600);
+}
+
+.zoom-bar-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.video-transport-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.video-seek-slider {
+  flex: 1;
+  min-width: 120px;
+  accent-color: var(--blue-600);
 }
 
 .camera-horizon-guide {

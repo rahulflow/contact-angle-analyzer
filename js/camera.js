@@ -71,15 +71,36 @@ export class CameraController {
 
     const track = this.stream.getVideoTracks()[0];
     const settings = track?.getSettings?.() || {};
+    const caps = track?.getCapabilities?.() || {};
     this.selectedDeviceId = settings.deviceId || null;
     await this.refreshDevices();
+
+    const zoomCaps = caps.zoom && Number.isFinite(caps.zoom.min) && Number.isFinite(caps.zoom.max)
+      ? { min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0.1, current: settings.zoom || caps.zoom.min }
+      : null;
 
     return {
       width: this.videoEl.videoWidth,
       height: this.videoEl.videoHeight,
       label: track?.label || 'Camera',
       hasMultipleCameras: this.devices.length > 1,
+      zoomCaps,
     };
+  }
+
+  /**
+   * Apply hardware optical/sensor zoom if supported by the active video track.
+   * @param {number} zoomVal
+   */
+  async setHardwareZoom(zoomVal) {
+    const track = this.stream?.getVideoTracks()?.[0];
+    if (!track || !track.applyConstraints) return false;
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: zoomVal }] });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async switchCamera() {

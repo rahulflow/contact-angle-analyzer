@@ -89,13 +89,28 @@
               <span class="card-title">Live Camera Feed</span>
               <span id="cameraMetaLabel" class="muted-text">Initializing…</span>
             </div>
-            <div class="video-viewport">
+            <div id="liveVideoViewport" class="video-viewport zoomable-viewport">
               <video id="liveVideo" autoplay playsinline muted></video>
               <div class="camera-horizon-guide" aria-hidden="true">
                 <div class="horizon-line"></div>
-                <span>Align flat surface baseline with guide</span>
+                <span>Align flat surface baseline with guide • Pinch/drag to zoom &amp; pan</span>
               </div>
               <div id="recordingIndicator" class="rec-badge hidden">● REC</div>
+            </div>
+            <div class="video-zoom-bar">
+              <div class="video-zoom-group">
+                <span class="zoom-bar-label">Camera Zoom</span>
+                <button type="button" id="btnCamZoomOut" class="btn btn-icon" aria-label="Zoom out camera">−</button>
+                <input type="range" id="rngCamZoom" min="1" max="5" step="0.1" value="1" aria-label="Camera zoom level" />
+                <button type="button" id="btnCamZoomIn" class="btn btn-icon" aria-label="Zoom in camera">+</button>
+                <span id="camZoomReadout" class="zoom-label">1.0×</span>
+                <button type="button" id="btnCamZoomReset" class="btn btn-xs btn-ghost">Reset</button>
+              </div>
+              <div id="hwZoomGroup" class="video-zoom-group hidden">
+                <span class="zoom-bar-label">Lens</span>
+                <input type="range" id="rngHwZoom" min="1" max="4" step="0.1" value="1" aria-label="Hardware lens zoom" />
+                <span id="hwZoomReadout" class="zoom-label">1.0×</span>
+              </div>
             </div>
             <div class="camera-controls">
               <button type="button" id="btnCapturePhoto" class="btn btn-primary">
@@ -122,11 +137,29 @@
               <span class="card-title">Video Deposition Frame Selector</span>
               <button type="button" id="btnCloseVideoScrubber" class="btn btn-xs btn-ghost">Dismiss</button>
             </div>
-            <div class="video-viewport small-video">
-              <video id="playbackVideo" controls playsinline></video>
+            <div id="playbackVideoViewport" class="video-viewport small-video zoomable-viewport">
+              <video id="playbackVideo" playsinline preload="metadata"></video>
+            </div>
+            <div class="video-transport-bar">
+              <button type="button" id="btnVideoPlayPause" class="btn btn-outline btn-sm">Play</button>
+              <button type="button" id="btnVideoStepBack" class="btn btn-outline btn-xs" title="Step back 50ms">−1f</button>
+              <input type="range" id="rngVideoSeek" class="video-seek-slider" min="0" max="100" step="0.01" value="0" aria-label="Video timeline" />
+              <button type="button" id="btnVideoStepFwd" class="btn btn-outline btn-xs" title="Step forward 50ms">+1f</button>
+              <span id="videoTimeReadout" class="mono muted-text">00:00.0 / 00:00.0</span>
+            </div>
+            <div class="video-zoom-bar">
+              <div class="video-zoom-group">
+                <span class="zoom-bar-label">Video Zoom</span>
+                <button type="button" id="btnVidZoomOut" class="btn btn-icon" aria-label="Zoom out video">−</button>
+                <input type="range" id="rngVidZoom" min="1" max="5" step="0.1" value="1" aria-label="Video zoom level" />
+                <button type="button" id="btnVidZoomIn" class="btn btn-icon" aria-label="Zoom in video">+</button>
+                <span id="vidZoomReadout" class="zoom-label">1.0×</span>
+                <button type="button" id="btnVidZoomReset" class="btn btn-xs btn-ghost">Reset</button>
+              </div>
+              <span class="muted-text">Pinch or drag video to pan; capture extracts zoomed view</span>
             </div>
             <div class="scrubber-actions">
-              <span class="muted-text">Pause or scrub to the exact moment after syringe deposition:</span>
+              <span class="muted-text">Scrub &amp; zoom onto the droplet right after syringe deposition:</span>
               <button type="button" id="btnExtractVideoFrame" class="btn btn-primary">
                 Analyze Current Frame
               </button>
