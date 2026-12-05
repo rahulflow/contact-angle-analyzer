@@ -249,11 +249,29 @@ function contourToPoints(cnt) {
 }
 
 /**
+ * Compute mean Sobel edge gradient magnitude along contour perimeter points.
+ */
+function computeRimGradient(pts, gradData, W, H) {
+  if (!gradData || !pts.length) return 0;
+  const step = Math.max(1, Math.floor(pts.length / 60));
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < pts.length; i += step) {
+    const x = Math.max(0, Math.min(W - 1, pts[i].x));
+    const y = Math.max(0, Math.min(H - 1, pts[i].y));
+    sum += gradData[y * W + x];
+    count++;
+  }
+  return count ? sum / count : 0;
+}
+
+/**
  * Given a binary mask, find candidate droplet contours and score them.
  */
-function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel) {
+function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel, gradData, targetPoint, inRoi) {
   const contours = new cv.MatVector();
   const hierarchy = new cv.Mat();
+  const hull = new cv.Mat();
   const results = [];
 
   try {
@@ -264,18 +282,24 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel) {
       const cnt = contours.get(i);
       try {
         const area = cv.contourArea(cnt);
-        if (area < imgArea * 0.003 || area > imgArea * 0.82) continue;
+        if (area < Math.max(90, imgArea * 0.0007) || area > imgArea * 0.78) continue;
 
         const rect = cv.boundingRect(cnt);
         // Reject full-width horizontal slabs unless we clipped above baseline
-        if (rect.width > W * 0.94 && rect.height < H * 0.25) continue;
-        if (rect.width < 18 || rect.height < 14) continue;
+        if (rect.width > W * 0.88 && rect.height < H * 0.25) continue;
+        if (rect.width < 16 || rect.height < 7) continue;
 
         const aspect = rect.width / rect.height;
-        if (aspect < 0.25 || aspect > 8.5) continue;
+        if (aspect < 0.3 || aspect > 6.5) continue;
+
+        // Convex hull solidity check rejects ragged background shapes & table-edge stripes
+        cv.convexHull(cnt, hull, false, true);
+        const hullArea = cv.contourArea(hull);
+        const solidity = hullArea > 0 ? area / hullArea : 0;
+        if (solidity < 0.72) continue;
 
         const pts = contourToPoints(cnt);
-        if (pts.length < 30) continue;
+        if (pts.length < 24) continue;
 
         // Check border clipping
         const touchesLeft = rect.x <= 1;
@@ -283,21 +307,44 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel) {
         const touchesTop = rect.y <= 1;
         if (touchesLeft && touchesRight) continue; // merged wall-to-wall slab
 
-        // Centroid proximity to center
+        const rimGrad = computeRimGradient(pts, gradData, W, H);
+        if (rimGrad < 12) continue; // ignore very faint soft shadows / smooth gradients
+
         const cx = rect.x + rect.width / 2;
         const cy = rect.y + rect.height / 2;
-        const centerDist = Math.hypot((cx - W / 2) / W, (cy - H * 0.52) / H);
 
-        let score = 50;
-        score += Math.min(25, (area / imgArea) * 140);
-        score -= centerDist * 35;
-        if (touchesLeft || touchesRight || touchesTop) score -= 22;
-        if (aspect >= 0.7 && aspect <= 4.5) score += 12;
+        let score = 45;
+        // Prefer crisp meniscus edges & solid dome shapes
+        score += Math.min(28, rimGrad * 0.35);
+        score += (solidity - 0.7) * 45;
+        score += Math.min(22, (area / imgArea) * 180);
+        if (aspect >= 0.75 && aspect <= 4.2) score += 14;
+        if (touchesLeft || touchesRight || touchesTop) {
+          score -= inRoi ? 60 : 28;
+        }
+
+        if (targetPoint) {
+          const dx = Math.max(0, rect.x - targetPoint.x, targetPoint.x - (rect.x + rect.width));
+          const dy = Math.max(0, rect.y - targetPoint.y, targetPoint.y - (rect.y + rect.height));
+          const boxDist = Math.hypot(dx, dy);
+          const centerDistPx = Math.hypot(cx - targetPoint.x, cy - targetPoint.y);
+          if (boxDist === 0) score += 85;
+          else if (boxDist < 35) score += 45;
+          else score -= Math.min(90, centerDistPx * 0.45);
+        } else {
+          // Prefer droplets near horizontal center and lower/middle table region over far corners/top background
+          const centerDist = Math.hypot((cx - W * 0.5) / W, (cy - H * 0.58) / H);
+          score -= centerDist * 38;
+          if (cx < W * 0.14 || cx > W * 0.86) score -= 18;
+          if (cy < H * 0.22) score -= 22;
+        }
 
         results.push({
           pts,
           rect,
           area,
+          solidity,
+          rimGrad,
           score,
           baselineHint,
           methodLabel,
@@ -308,6 +355,7 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel) {
       }
     }
   } finally {
+    hull.delete();
     contours.delete();
     hierarchy.delete();
   }
@@ -621,25 +669,79 @@ function fitContactTangent(flankBottomToTop, isLeftSide, maxH, origin, bx, by, n
 }
 
 /**
+ * Shift all coordinates in an analysis result by (dx, dy) when running inside a local ROI.
+ */
+function offsetAnalysisResult(res, dx, dy) {
+  if (!res || !res.success || (dx === 0 && dy === 0)) return res;
+  const shiftPt = (p) => (p ? { x: p.x + dx, y: p.y + dy } : p);
+  return {
+    ...res,
+    baseline: res.baseline
+      ? { ...res.baseline, p1: shiftPt(res.baseline.p1), p2: shiftPt(res.baseline.p2) }
+      : res.baseline,
+    leftContact: shiftPt(res.leftContact),
+    rightContact: shiftPt(res.rightContact),
+    leftTangentEnd: shiftPt(res.leftTangentEnd),
+    rightTangentEnd: shiftPt(res.rightTangentEnd),
+    apex: shiftPt(res.apex),
+    outlinePoints: res.outlinePoints?.map(shiftPt),
+    leftFitPoints: res.leftFitPoints?.map(shiftPt),
+    rightFitPoints: res.rightFitPoints?.map(shiftPt),
+  };
+}
+
+/**
  * Run automatic OpenCV.js sessile droplet detection on an HTMLCanvasElement.
  *
  * @param {any} cv - Initialized OpenCV.js module
  * @param {HTMLCanvasElement} canvas - Preprocessed (cropped/adjusted) image canvas
  * @param {{
  *   polarity?: 'auto'|'dark'|'bright',
- *   pxPerMm?: number|null
+ *   pxPerMm?: number|null,
+ *   targetPoint?: {x: number, y: number}|null
  * }} [options]
  */
 export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
   const polarity = options.polarity || 'auto';
   const pxPerMm = options.pxPerMm || null;
+  const targetPoint = options.targetPoint || null;
+
+  // If user tapped/clicked on a specific droplet in a large frame, first analyze a clean local ROI around it!
+  if (targetPoint && !options._inRoi) {
+    const W0 = canvas.width;
+    const H0 = canvas.height;
+    const roiW = Math.min(W0, Math.max(200, Math.round(W0 * 0.38)));
+    const roiH = Math.min(H0, Math.max(150, Math.round(H0 * 0.42)));
+    const rx = Math.max(0, Math.min(W0 - roiW, Math.round(targetPoint.x - roiW / 2)));
+    const ry = Math.max(0, Math.min(H0 - roiH, Math.round(targetPoint.y - roiH / 2)));
+
+    if (roiW < W0 * 0.9 || roiH < H0 * 0.9) {
+      const roiCanvas = document.createElement('canvas');
+      roiCanvas.width = roiW;
+      roiCanvas.height = roiH;
+      roiCanvas.getContext('2d').drawImage(canvas, rx, ry, roiW, roiH, 0, 0, roiW, roiH);
+      const roiRes = analyzeDropletWithOpenCV(cv, roiCanvas, {
+        ...options,
+        targetPoint: { x: targetPoint.x - rx, y: targetPoint.y - ry },
+        _inRoi: true,
+      });
+      if (roiRes && roiRes.success) {
+        return offsetAnalysisResult(roiRes, rx, ry);
+      }
+    }
+  }
 
   const src = cv.imread(canvas);
   const gray = new cv.Mat();
   const smooth = new cv.Mat();
   const edges = new cv.Mat();
+  const gx = new cv.Mat();
+  const gy = new cv.Mat();
+  const agx = new cv.Mat();
+  const agy = new cv.Mat();
+  const gradMag = new cv.Mat();
 
-  const matsToClean = [src, gray, smooth, edges];
+  const matsToClean = [src, gray, smooth, edges, gx, gy, agx, agy, gradMag];
 
   try {
     const W = src.cols;
@@ -647,6 +749,14 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
 
     cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(gray, smooth, new cv.Size(3, 3), 0.8);
+
+    // Compute gradient magnitude for rim contrast validation
+    cv.Sobel(smooth, gx, cv.CV_16S, 1, 0, 3);
+    cv.Sobel(smooth, gy, cv.CV_16S, 0, 1, 3);
+    cv.convertScaleAbs(gx, agx);
+    cv.convertScaleAbs(gy, agy);
+    cv.addWeighted(agx, 0.5, agy, 0.5, 0, gradMag);
+    const gradData = gradMag.data;
 
     // Adaptive Canny thresholds
     cv.Canny(smooth, edges, 35, 110);
@@ -662,7 +772,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
       const closed = new cv.Mat();
       try {
         cv.morphologyEx(mask, closed, cv.MORPH_CLOSE, kClose);
-        const cands = extractContourCandidates(cv, closed, W, H, hint, label);
+        const cands = extractContourCandidates(cv, closed, W, H, hint, label, gradData, targetPoint, Boolean(options._inRoi));
         allContourCandidates.push(...cands);
       } finally {
         closed.delete();
@@ -679,72 +789,87 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
     const bgMedian = median(borderSamples);
 
     const tryDark = polarity === 'dark' || polarity === 'auto';
-    const tryBright = polarity === 'bright' || (polarity === 'auto' && bgMedian < 140);
+    const tryBright = polarity === 'bright' || (polarity === 'auto' && bgMedian < 155);
 
-    // 1. Full-frame Otsu dark droplet
+    // Helper to slice a binary mask strictly above a candidate baseline
+    const sliceAboveBaseline = (mask, bCand, label) => {
+      const sliced = mask.clone();
+      try {
+        const sData = sliced.data;
+        for (let x = 0; x < W; x++) {
+          const yCut = Math.ceil(bCand.yMid + bCand.slope * (x - W * 0.5));
+          for (let y = Math.max(0, yCut); y < H; y++) {
+            sData[y * W + x] = 0;
+          }
+        }
+        addMaskCandidates(sliced, bCand, label);
+      } finally {
+        sliced.delete();
+      }
+    };
+
+    // 1. Otsu dark droplet
     if (tryDark) {
       const maskDark = new cv.Mat();
       matsToClean.push(maskDark);
       cv.threshold(smooth, maskDark, 0, 255, cv.THRESH_BINARY_INV + cv.THRESH_OTSU);
       addMaskCandidates(maskDark, null, 'otsu-dark');
-
-      // If a strong substrate horizon was detected, also slice maskDark strictly above that baseline!
-      // This cleanly separates a dark droplet from a dark solid substrate below it.
       for (const bCand of baselineCandidates.slice(0, 2)) {
-        const sliced = maskDark.clone();
-        try {
-          const sData = sliced.data;
-          for (let x = 0; x < W; x++) {
-            const yCut = Math.ceil(bCand.yMid + bCand.slope * (x - W * 0.5));
-            for (let y = Math.max(0, yCut); y < H; y++) {
-              sData[y * W + x] = 0;
-            }
-          }
-          addMaskCandidates(sliced, bCand, 'otsu-dark-above-baseline');
-        } finally {
-          sliced.delete();
-        }
+        sliceAboveBaseline(maskDark, bCand, 'otsu-dark-above-baseline');
       }
     }
 
-    // 2. Full-frame Otsu bright droplet (for bright/reflective drops on dark backgrounds)
+    // 2. Otsu bright droplet
     if (tryBright) {
       const maskBright = new cv.Mat();
       matsToClean.push(maskBright);
       cv.threshold(smooth, maskBright, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
       addMaskCandidates(maskBright, null, 'otsu-bright');
-
       for (const bCand of baselineCandidates.slice(0, 2)) {
-        const sliced = maskBright.clone();
-        try {
-          const sData = sliced.data;
-          for (let x = 0; x < W; x++) {
-            const yCut = Math.ceil(bCand.yMid + bCand.slope * (x - W * 0.5));
-            for (let y = Math.max(0, yCut); y < H; y++) {
-              sData[y * W + x] = 0;
-            }
-          }
-          addMaskCandidates(sliced, bCand, 'otsu-bright-above-baseline');
-        } finally {
-          sliced.delete();
-        }
+        sliceAboveBaseline(maskBright, bCand, 'otsu-bright-above-baseline');
       }
     }
 
-    // 3. Canny edge-closed contour fallback (handles translucent drops on textured backgrounds)
+    // 3. Local Adaptive Thresholding & Local Background Deviation (handles transparent drops on wood/textured tables)
+    const blockSizeRaw = Math.max(31, Math.min(81, Math.round(Math.min(W, H) * 0.25)));
+    const blockSize = blockSizeRaw % 2 === 0 ? blockSizeRaw + 1 : blockSizeRaw;
+
+    const localBg = new cv.Mat();
+    const localDiff = new cv.Mat();
+    const localDevMask = new cv.Mat();
+    matsToClean.push(localBg, localDiff, localDevMask);
+    cv.GaussianBlur(smooth, localBg, new cv.Size(blockSize, blockSize), 0);
+    cv.absdiff(smooth, localBg, localDiff);
+    cv.threshold(localDiff, localDevMask, 14, 255, cv.THRESH_BINARY);
+    addMaskCandidates(localDevMask, null, 'local-deviation');
+
+    if (tryDark) {
+      const adapDark = new cv.Mat();
+      matsToClean.push(adapDark);
+      cv.adaptiveThreshold(smooth, adapDark, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY_INV, blockSize, 9);
+      addMaskCandidates(adapDark, null, 'adaptive-dark');
+    }
+    if (tryBright) {
+      const adapBright = new cv.Mat();
+      matsToClean.push(adapBright);
+      cv.adaptiveThreshold(smooth, adapBright, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, blockSize, -9);
+      addMaskCandidates(adapBright, null, 'adaptive-bright');
+    }
+
+    // 4. Canny edge-closed contour fallback (handles translucent drops on textured backgrounds)
     const edgeClosed = new cv.Mat();
-    const kEdge = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(7, 7));
+    const kEdge = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(5, 5));
     matsToClean.push(edgeClosed, kEdge);
     cv.dilate(edges, edgeClosed, kEdge);
     cv.morphologyEx(edgeClosed, edgeClosed, cv.MORPH_CLOSE, kEdge);
-    addMaskCandidates(edgeClosed, baselineCandidates[0] || null, 'canny-closed');
+    addMaskCandidates(edgeClosed, null, 'canny-closed');
 
-    // Evaluate every candidate through flank extraction & tangent fitting, then pick highest quality
+    // Evaluate top candidates through flank extraction & tangent fitting
     let bestResult = null;
     let bestQuality = -Infinity;
 
     allContourCandidates.sort((a, b) => b.score - a.score);
-    const topCandidates = allContourCandidates.slice(0, 8);
+    const topCandidates = allContourCandidates.slice(0, 24);
 
     for (const cand of topCandidates) {
       const baseline = resolveBaselineForContour(
@@ -781,11 +906,22 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
 
       if (!leftFit || !rightFit) continue;
 
+      // Strict ordering & anti-extrapolation guards: left TPCP must lie strictly left of right TPCP
+      if (leftFit.contactU >= rightFit.contactU - 8) continue;
+
       const baseWidthPx = Math.hypot(
         rightFit.contactPt.x - leftFit.contactPt.x,
         rightFit.contactPt.y - leftFit.contactPt.y
       );
-      if (baseWidthPx < 16) continue;
+      if (baseWidthPx < 14) continue;
+
+      const maxExtrapolation = Math.max(20, baseWidthPx * 0.35);
+      if (
+        Math.abs(leftFit.contactU - flanks.leftFlank[0].u) > maxExtrapolation ||
+        Math.abs(rightFit.contactU - flanks.rightFlank[0].u) > maxExtrapolation
+      ) {
+        continue;
+      }
 
       // Compute quality score combining contour score, baseline support, fit RMSE, and symmetry
       const meanRmse = (leftFit.rmsePx + rightFit.rmsePx) / 2;
@@ -795,7 +931,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
       quality += Math.min(25, baseline.score * 0.25);
       quality -= meanRmse * 9;
       quality -= Math.min(20, angleDiff * 0.35);
-      if (cand.methodLabel.includes('otsu')) quality += 10;
+      if (cand.methodLabel.includes('otsu') || cand.methodLabel.includes('adaptive')) quality += 8;
 
       if (quality > bestQuality) {
         bestQuality = quality;
@@ -818,7 +954,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
         confidence: 0,
         warnings: [
           'Could not automatically detect a clear droplet outline and baseline.',
-          'Try cropping tightly around the droplet, adjusting Contrast/Brightness, or switching to Manual Mode.',
+          'Tap directly on your water droplet, crop tightly around it, or switch to Manual Mode.',
         ],
       };
     }
@@ -839,10 +975,17 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
     if (Math.abs(baseline.angleDeg) > 6) confidence -= 10;
     if (angleDiff > 18) confidence -= Math.min(18, (angleDiff - 18) * 0.5);
     if (cand.methodLabel === 'canny-closed') confidence -= 10;
-    if (flanks.maxH < 28 || baseWidthPx < 30) confidence -= 14;
+    if (flanks.maxH < 20 || baseWidthPx < 28) confidence -= 14;
+    if (cand.rimGrad < 25) confidence -= 10;
     confidence = Math.max(5, Math.min(99, Math.round(confidence)));
 
     const warnings = [];
+    const candCx = cand.rect.x + cand.rect.width / 2;
+    if (!targetPoint && (baseWidthPx < W * 0.12 || candCx < W * 0.14 || candCx > W * 0.86)) {
+      warnings.push(
+        'Droplet appears small or off-center — tap directly on your droplet (or use Crop) to lock onto it cleanly.'
+      );
+    }
     if (cand.clippedBorder) {
       warnings.push('Droplet contour touches an image edge — crop or frame the full droplet for higher accuracy.');
     }

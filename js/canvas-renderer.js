@@ -57,6 +57,7 @@ export class DropletCanvasController {
     this.manualHandles = null; // { leftContact, rightContact, leftTangent, rightTangent, apex }
     this.cropRect = null;      // { x, y, w, h } in workingCanvas coords
     this.calibLine = null;     // { p1: {x,y}, p2: {x,y} }
+    this.targetPoint = null;   // { x, y } optional tap-to-focus droplet coordinate
 
     // Pointer interaction state
     this.activeDrag = null;
@@ -93,6 +94,7 @@ export class DropletCanvasController {
     this.manualHandles = null;
     this.calibLine = null;
     this.cropRect = null;
+    this.targetPoint = null;
     this.resetView();
     this._rebuildAdjustedCanvas();
     this.render();
@@ -233,6 +235,7 @@ export class DropletCanvasController {
     this.autoResult = null;
     this.manualHandles = null;
     this.calibLine = null;
+    this.targetPoint = null;
     this.toolMode = 'view';
     this.resetView();
     this._rebuildAdjustedCanvas();
@@ -247,6 +250,7 @@ export class DropletCanvasController {
     this.autoResult = null;
     this.manualHandles = null;
     this.calibLine = null;
+    this.targetPoint = null;
     this.resetView();
     this._rebuildAdjustedCanvas();
     this.render();
@@ -357,6 +361,23 @@ export class DropletCanvasController {
 
     if (this.toolMode === 'calibrate' && this.calibLine) {
       this._drawCalibrationOverlay(ctx, t, dpr);
+    }
+
+    if (this.toolMode === 'view' && this.targetPoint && !this.layers.originalOnly) {
+      const tp = this._imageToCanvas(this.targetPoint, t);
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.8 * dpr;
+      ctx.beginPath();
+      ctx.arc(tp.x, tp.y, 12 * dpr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(tp.x - 16 * dpr, tp.y);
+      ctx.lineTo(tp.x + 16 * dpr, tp.y);
+      ctx.moveTo(tp.x, tp.y - 16 * dpr);
+      ctx.lineTo(tp.x, tp.y + 16 * dpr);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Touch / drag precision 3x magnifier loupe
@@ -968,6 +989,20 @@ export class DropletCanvasController {
       this.activePointers.delete(e.pointerId);
       if (this.activePointers.size < 2) this.pinchStartDist = null;
       if (this.activeDrag) {
+        if (
+          this.activeDrag.type === 'pan' &&
+          this.toolMode === 'view' &&
+          this.workingCanvas &&
+          Math.hypot(e.clientX - this.activeDrag.startX, e.clientY - this.activeDrag.startY) < 6
+        ) {
+          const pos = this._screenToImage(e.clientX, e.clientY);
+          const iw = this.workingCanvas.width;
+          const ih = this.workingCanvas.height;
+          if (pos.x >= 0 && pos.x <= iw && pos.y >= 0 && pos.y <= ih) {
+            this.targetPoint = { x: pos.x, y: pos.y };
+            if (this.callbacks.onTargetTap) this.callbacks.onTargetTap(this.targetPoint);
+          }
+        }
         this.activeDrag = null;
         this.render();
       }

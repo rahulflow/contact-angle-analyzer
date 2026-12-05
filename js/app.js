@@ -25,6 +25,7 @@ const state = {
   selectedCompareIds: new Set(),
   videoObjectUrl: null,
   calibPxDist: 0,
+  targetPoint: null,
 };
 
 let camera = null;
@@ -167,6 +168,7 @@ async function runAutoAnalysis() {
     const res = analyzeDropletWithOpenCV(cv, processed, {
       polarity,
       pxPerMm: state.pxPerMm,
+      targetPoint: state.targetPoint,
     });
 
     canvasCtrl.setAutoResult(res);
@@ -202,6 +204,7 @@ function setMeasurementMode(mode) {
   $('btnModeAuto').classList.toggle('active', mode === 'auto');
   $('btnModeManual').classList.toggle('active', mode === 'manual');
   $('manualHintBar').classList.toggle('hidden', mode !== 'manual');
+  $('autoHintBar').classList.toggle('hidden', mode !== 'auto' || !canvasCtrl.hasImage());
 
   if (!canvasCtrl.hasImage()) return;
 
@@ -225,7 +228,10 @@ function exitSubToolModes() {
 }
 
 function loadCanvasIntoAnalyzer(sourceCanvas, suggestedSampleName = '', suggestedMaterial = '') {
+  state.targetPoint = null;
+  $('btnClearTarget').classList.add('hidden');
   enableImageControls(true);
+  $('autoHintBar').classList.toggle('hidden', state.mode !== 'auto');
   canvasCtrl.setSourceImage(sourceCanvas);
   canvasCtrl.resizeToContainer();
 
@@ -462,6 +468,18 @@ function init() {
     onZoomChange: (z) => {
       $('zoomReadout').textContent = `${Math.round(z * 100)}%`;
     },
+    onTargetTap: (pt) => {
+      state.targetPoint = pt;
+      $('btnClearTarget').classList.remove('hidden');
+      if (state.mode === 'auto') runAutoAnalysis();
+    },
+  });
+
+  $('btnClearTarget').addEventListener('click', () => {
+    state.targetPoint = null;
+    canvasCtrl.targetPoint = null;
+    $('btnClearTarget').classList.add('hidden');
+    if (state.mode === 'auto') runAutoAnalysis();
   });
 
   window.addEventListener('resize', () => canvasCtrl.resizeToContainer());
@@ -683,6 +701,8 @@ function init() {
   });
 
   $('btnApplyCrop').addEventListener('click', () => {
+    state.targetPoint = null;
+    $('btnClearTarget').classList.add('hidden');
     canvasCtrl.applyCrop();
     exitSubToolModes();
     setMeasurementMode(state.mode);
@@ -694,6 +714,8 @@ function init() {
   });
 
   $('btnResetCrop').addEventListener('click', () => {
+    state.targetPoint = null;
+    $('btnClearTarget').classList.add('hidden');
     exitSubToolModes();
     canvasCtrl.resetCropToOriginal();
     setMeasurementMode(state.mode);
