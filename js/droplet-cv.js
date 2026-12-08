@@ -308,14 +308,35 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel, gra
         if (touchesLeft && touchesRight) continue; // merged wall-to-wall slab
 
         const rimGrad = computeRimGradient(pts, gradData, W, H);
-        if (rimGrad < 12) continue; // ignore very faint soft shadows / smooth gradients
+        if (rimGrad < 6) continue; // ignore ultra-flat noise while keeping faint clear-water menisci
 
         const cx = rect.x + rect.width / 2;
         const cy = rect.y + rect.height / 2;
 
+        // Reject small top-edge background objects (syringe handles, wall clutter, ceiling) in uncropped auto mode
+        if (!targetPoint && !inRoi && cy < H * 0.18 && rect.height < H * 0.30) {
+          continue;
+        }
+        // Reject vertical objects touching the top edge (e.g. syringe needle)
+        if (!targetPoint && touchesTop && aspect < 0.85) {
+          continue;
+        }
+
+        // When user explicitly tapped a droplet, never jump to distant objects across the image
+        const dxBox = targetPoint
+          ? Math.max(0, rect.x - targetPoint.x, targetPoint.x - (rect.x + rect.width))
+          : 0;
+        const dyBox = targetPoint
+          ? Math.max(0, rect.y - targetPoint.y, targetPoint.y - (rect.y + rect.height))
+          : 0;
+        const boxDist = Math.hypot(dxBox, dyBox);
+        if (targetPoint && boxDist > Math.max(65, Math.min(W, H) * 0.22)) {
+          continue;
+        }
+
         let score = 45;
         // Prefer crisp meniscus edges & high-solidity dome shapes
-        score += Math.min(26, rimGrad * 0.34);
+        score += Math.min(24, rimGrad * 0.32);
         score += (solidity - 0.72) * 55;
 
         // Droplets typically occupy 0.5%–25% of frame; taper off for huge background slabs
@@ -330,32 +351,29 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel, gra
         else if (aspect < 0.55) score -= 24; // e.g. vertical syringe needle
 
         if (touchesLeft || touchesRight || touchesTop) {
-          score -= inRoi ? 65 : 48;
+          score -= inRoi ? 65 : 60;
         }
 
         if (targetPoint) {
-          const dx = Math.max(0, rect.x - targetPoint.x, targetPoint.x - (rect.x + rect.width));
-          const dy = Math.max(0, rect.y - targetPoint.y, targetPoint.y - (rect.y + rect.height));
-          const boxDist = Math.hypot(dx, dy);
           const centerDistPx = Math.hypot(cx - targetPoint.x, cy - targetPoint.y);
 
           // Reward centroid proximity strongly, while preferring the full droplet over tiny internal reflection specks
-          score += 70 * Math.exp(-centerDistPx / 55);
+          score += 75 * Math.exp(-centerDistPx / 55);
           if (boxDist === 0 && rect.width < W * 0.78 && rect.height < H * 0.78) {
             score += 55;
             if (rect.width >= 36 && rect.height >= 16) score += 22;
             else if (rect.width < 28 && rect.height < 20) score -= 24; // internal specular dot
           } else if (boxDist === 0) {
             score -= 35; // giant enclosing background region
-          } else if (boxDist > 30) {
-            score -= Math.min(90, boxDist * 0.8);
+          } else if (boxDist > 25) {
+            score -= Math.min(90, boxDist * 0.9);
           }
         } else {
-          // Prefer droplets near horizontal center & middle/lower surface over far corners/top background
-          const centerDist = Math.hypot((cx - W * 0.5) / W, (cy - H * 0.58) / H);
-          score -= centerDist * 46;
-          if (cx < W * 0.15 || cx > W * 0.85) score -= 45;
-          if (cy < H * 0.20) score -= 35;
+          // Prefer droplets near horizontal center & middle/lower surface over far corners/top needle background
+          const centerDist = Math.hypot((cx - W * 0.5) / W, (cy - H * 0.56) / H);
+          score -= centerDist * 48;
+          if (cx < W * 0.15 || cx > W * 0.85) score -= 48;
+          if (cy < H * 0.22) score -= 60;
         }
 
         results.push({
@@ -865,18 +883,34 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
       }
     }
 
-    // 3. Local Adaptive Thresholding & Local Background Deviation (handles transparent drops on wood/textured tables)
+    // 3. Local Adaptive Thresholding & Local Background Deviation (handles clear drops on matching light/wood surfaces)
     const blockSizeRaw = Math.max(31, Math.min(81, Math.round(Math.min(W, H) * 0.25)));
     const blockSize = blockSizeRaw % 2 === 0 ? blockSizeRaw + 1 : blockSizeRaw;
 
     const localBg = new cv.Mat();
     const localDiff = new cv.Mat();
     const localDevMask = new cv.Mat();
-    matsToClean.push(localBg, localDiff, localDevMask);
+    const localDevSoft = new cv.Mat();
+    const kRing = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(5, 5));
+    matsToClean.push(localBg, localDiff, localDevMask, localDevSoft, kRing);
     cv.GaussianBlur(smooth, localBg, new cv.Size(blockSize, blockSize), 0);
     cv.absdiff(smooth, localBg, localDiff);
     cv.threshold(localDiff, localDevMask, 14, 255, cv.THRESH_BINARY);
     addMaskCandidates(localDevMask, null, 'local-deviation');
+
+    // Soft local-deviation ring closure for very clear droplets on matching light surfaces
+    const kRingBig = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(13, 13));
+    matsToClean.push(kRingBig);
+    cv.threshold(localDiff, localDevSoft, 7, 255, cv.THRESH_BINARY);
+    cv.morphologyEx(localDevSoft, localDevSoft, cv.MORPH_CLOSE, kRing);
+    addMaskCandidates(localDevSoft, null, 'local-deviation-soft');
+
+    if (targetPoint) {
+      const localRingFilled = new cv.Mat();
+      matsToClean.push(localRingFilled);
+      cv.morphologyEx(localDevSoft, localRingFilled, cv.MORPH_CLOSE, kRingBig);
+      addMaskCandidates(localRingFilled, null, 'local-ring-closed');
+    }
 
     if (tryDark) {
       const adapDark = new cv.Mat();
@@ -891,13 +925,20 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
       addMaskCandidates(adapBright, null, 'adaptive-bright');
     }
 
-    // 4. Canny edge-closed contour fallback (handles translucent drops on textured backgrounds)
+    // 4. Canny edge-closed contour fallback (standard + soft thresholds for clear translucent drops)
     const edgeClosed = new cv.Mat();
+    const softEdges = new cv.Mat();
+    const softEdgeClosed = new cv.Mat();
     const kEdge = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(5, 5));
-    matsToClean.push(edgeClosed, kEdge);
+    matsToClean.push(edgeClosed, softEdges, softEdgeClosed, kEdge);
     cv.dilate(edges, edgeClosed, kEdge);
     cv.morphologyEx(edgeClosed, edgeClosed, cv.MORPH_CLOSE, kEdge);
     addMaskCandidates(edgeClosed, null, 'canny-closed');
+
+    cv.Canny(smooth, softEdges, 16, 48);
+    cv.dilate(softEdges, softEdgeClosed, kEdge);
+    cv.morphologyEx(softEdgeClosed, softEdgeClosed, cv.MORPH_CLOSE, kEdge);
+    addMaskCandidates(softEdgeClosed, null, 'canny-soft-closed');
 
     // Evaluate top candidates through flank extraction & tangent fitting
     let bestResult = null;
