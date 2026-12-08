@@ -339,12 +339,14 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel, gra
           const boxDist = Math.hypot(dx, dy);
           const centerDistPx = Math.hypot(cx - targetPoint.x, cy - targetPoint.y);
 
-          // Reward centroid proximity strongly so enclosing background slabs cannot beat the tapped droplet
-          score += 95 * Math.exp(-centerDistPx / 38);
-          if (boxDist === 0 && rect.width < W * 0.72 && rect.height < H * 0.72) {
-            score += 45;
+          // Reward centroid proximity strongly, while preferring the full droplet over tiny internal reflection specks
+          score += 70 * Math.exp(-centerDistPx / 55);
+          if (boxDist === 0 && rect.width < W * 0.78 && rect.height < H * 0.78) {
+            score += 55;
+            if (rect.width >= 36 && rect.height >= 16) score += 22;
+            else if (rect.width < 28 && rect.height < 20) score -= 24; // internal specular dot
           } else if (boxDist === 0) {
-            score -= 35; // giant enclosing region
+            score -= 35; // giant enclosing background region
           } else if (boxDist > 30) {
             score -= Math.min(90, boxDist * 0.8);
           }
@@ -738,19 +740,13 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
   const pxPerMm = options.pxPerMm || null;
   const targetPoint = options.targetPoint || null;
 
-  // If user tapped/clicked on a specific droplet in a large frame, first analyze tight then medium local ROIs around it
+  // If user tapped/clicked on a specific droplet in a large frame, analyze a generous local ROI first (avoids clipping large drops)
   if (targetPoint && !options._inRoi) {
     const W0 = canvas.width;
     const H0 = canvas.height;
-    const roiScales = [
-      { wf: 0.26, hf: 0.30, minW: 150, minH: 120 },
-      { wf: 0.42, hf: 0.46, minW: 210, minH: 160 },
-    ];
-    for (const sc of roiScales) {
-      const roiW = Math.min(W0, Math.max(sc.minW, Math.round(W0 * sc.wf)));
-      const roiH = Math.min(H0, Math.max(sc.minH, Math.round(H0 * sc.hf)));
-      if (roiW >= W0 * 0.9 && roiH >= H0 * 0.9) continue;
-
+    const roiW = Math.min(W0, Math.max(280, Math.round(W0 * 0.56)));
+    const roiH = Math.min(H0, Math.max(220, Math.round(H0 * 0.56)));
+    if (roiW < W0 * 0.9 || roiH < H0 * 0.9) {
       const rx = Math.max(0, Math.min(W0 - roiW, Math.round(targetPoint.x - roiW / 2)));
       const ry = Math.max(0, Math.min(H0 - roiH, Math.round(targetPoint.y - roiH / 2)));
       const roiCanvas = document.createElement('canvas');
@@ -952,7 +948,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
         rightFit.contactPt.x - leftFit.contactPt.x,
         rightFit.contactPt.y - leftFit.contactPt.y
       );
-      if (baseWidthPx < 14) continue;
+      if (baseWidthPx < Math.min(20, W * 0.08)) continue;
 
       const maxExtrapolation = Math.max(20, baseWidthPx * 0.35);
       if (

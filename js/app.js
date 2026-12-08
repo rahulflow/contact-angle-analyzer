@@ -1,10 +1,10 @@
-import { ensureOpenCV } from './opencv-loader.js';
-import { analyzeDropletWithOpenCV } from './droplet-cv.js';
-import { computeManualMetrics, computeStats } from './angle-math.js';
-import { CameraController } from './camera.js';
-import { DropletCanvasController } from './canvas-renderer.js';
-import { VideoZoomController } from './video-zoom.js';
-import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js';
+import { ensureOpenCV } from './opencv-loader.js?v=4';
+import { analyzeDropletWithOpenCV } from './droplet-cv.js?v=4';
+import { computeManualMetrics, computeStats } from './angle-math.js?v=4';
+import { CameraController } from './camera.js?v=4';
+import { DropletCanvasController } from './canvas-renderer.js?v=4';
+import { VideoZoomController } from './video-zoom.js?v=4';
+import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js?v=4';
 import {
   loadHistory,
   addExperimentRecord,
@@ -12,7 +12,7 @@ import {
   clearExperimentHistory,
   exportHistoryAsCSV,
   exportHistoryAsPDF,
-} from './storage-export.js';
+} from './storage-export.js?v=4';
 
 const $ = (id) => document.getElementById(id);
 
@@ -503,6 +503,9 @@ function init() {
   document.querySelectorAll('.nav-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.dataset.tab;
+      if (target !== 'analyzer') {
+        closeCameraPanel();
+      }
       document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b === btn));
       document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${target}`));
       if (target === 'analyzer') {
@@ -522,8 +525,27 @@ function init() {
     $('btnRecordVideo').disabled = !enabled;
   };
 
+  function closeCameraPanel() {
+    camera.stop();
+    liveVideoZoom.reset();
+    updateHardwareZoomUI(null);
+    setCameraActionButtons(false);
+    $('cameraPanel').classList.add('hidden');
+    $('recordingIndicator').classList.add('hidden');
+    $('btnRecordVideo').textContent = 'Record Video';
+  }
+
+  // Always release hardware camera if user leaves or backgrounds the page
+  window.addEventListener('pagehide', closeCameraPanel);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && camera.stream) {
+      closeCameraPanel();
+    }
+  });
+
   // Camera buttons
   $('btnLiveCamera').addEventListener('click', async () => {
+    $('videoScrubberPanel').classList.add('hidden');
     $('cameraPanel').classList.remove('hidden');
     $('cameraMetaLabel').textContent = 'Requesting camera permission…';
     setCameraActionButtons(false);
@@ -531,31 +553,45 @@ function init() {
     liveVideoZoom.reset();
     try {
       const info = await camera.start();
-      $('cameraMetaLabel').textContent = `${info.label} (${info.width}×${info.height})`;
+      $('cameraMetaLabel').textContent = info.width
+        ? `${info.label} (${info.width}×${info.height})`
+        : `${info.label} (Live)`;
       setCameraActionButtons(true);
       $('btnSwitchCamera').disabled = !info.hasMultipleCameras;
       $('btnFreezeCamera').textContent = 'Freeze';
       updateHardwareZoomUI(info.zoomCaps);
     } catch (err) {
-      $('cameraMetaLabel').textContent = err.message;
-      updateHardwareZoomUI(null);
+      closeCameraPanel();
       alert(
-        `Could not start live camera: ${err.message}\n\nNote: Android mobile browsers require HTTPS (or localhost) for live WebRTC camera access. You can also use "Upload Photo / Video" to capture directly via the Android system camera.`
+        `Could not start live camera: ${err.message}\n\nNote: Mobile browsers require HTTPS (or localhost) for live WebRTC camera access. You can also use "Snap Photo" or "Upload Photo / Video" directly.`
       );
     }
   });
 
-  $('btnCapturePhoto').addEventListener('click', () => {
+  $('btnCapturePhoto').addEventListener('click', async () => {
     try {
-      const frame = liveVideoZoom.captureVisibleFrameCanvas();
+      let frame = null;
+      const lv = $('liveVideo');
+      if (lv.videoWidth > 0 && lv.readyState >= 2) {
+        frame = liveVideoZoom.captureVisibleFrameCanvas();
+      } else if (camera.stream && typeof window.ImageCapture !== 'undefined') {
+        const track = camera.stream.getVideoTracks()[0];
+        if (track) {
+          const ic = new window.ImageCapture(track);
+          const bmp = await ic.grabFrame();
+          const c = document.createElement('canvas');
+          c.width = bmp.width;
+          c.height = bmp.height;
+          c.getContext('2d').drawImage(bmp, 0, 0);
+          frame = c;
+        }
+      }
+      if (!frame) {
+        throw new Error('Camera video frame is not ready yet. Wait a second or use "Snap Photo".');
+      }
       loadCanvasIntoAnalyzer(frame, `Sample ${state.history.length + 1}`, '');
       if (!$('chkKeepCamOpen').checked) {
-        camera.stop();
-        liveVideoZoom.reset();
-        updateHardwareZoomUI(null);
-        $('cameraPanel').classList.add('hidden');
-        $('recordingIndicator').classList.add('hidden');
-        $('btnRecordVideo').textContent = 'Record Video';
+        closeCameraPanel();
       }
       document.querySelector('.canvas-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
@@ -572,7 +608,9 @@ function init() {
     try {
       liveVideoZoom.reset();
       const info = await camera.switchCamera();
-      $('cameraMetaLabel').textContent = `${info.label} (${info.width}×${info.height})`;
+      $('cameraMetaLabel').textContent = info.width
+        ? `${info.label} (${info.width}×${info.height})`
+        : `${info.label} (Live)`;
       updateHardwareZoomUI(info.zoomCaps);
     } catch (err) {
       alert(`Unable to switch camera: ${err.message}`);
@@ -583,8 +621,7 @@ function init() {
     if (!camera.isRecording) {
       try {
         camera.startRecording((blob) => {
-          $('recordingIndicator').classList.add('hidden');
-          $('btnRecordVideo').textContent = 'Record Video';
+          closeCameraPanel();
           openVideoInScrubber(blob);
         });
         $('recordingIndicator').classList.remove('hidden');
@@ -597,14 +634,7 @@ function init() {
     }
   });
 
-  $('btnCloseCamera').addEventListener('click', () => {
-    camera.stop();
-    liveVideoZoom.reset();
-    updateHardwareZoomUI(null);
-    $('cameraPanel').classList.add('hidden');
-    $('recordingIndicator').classList.add('hidden');
-    $('btnRecordVideo').textContent = 'Record Video';
-  });
+  $('btnCloseCamera').addEventListener('click', closeCameraPanel);
 
   // Video playback transport & zoomed frame extraction
   const playback = $('playbackVideo');
@@ -669,13 +699,15 @@ function init() {
     $('videoScrubberPanel').classList.add('hidden');
   });
 
-  // File upload (image or video)
-  $('fileUploadInput').addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
+  function loadUploadedMediaFile(file) {
     if (!file) return;
+    // Always stop & hide live camera when user uploads or snaps an image/video
+    closeCameraPanel();
+
     if (file.type.startsWith('video/')) {
       openVideoInScrubber(file);
     } else {
+      $('videoScrubberPanel').classList.add('hidden');
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
@@ -683,7 +715,7 @@ function init() {
         c.width = img.naturalWidth;
         c.height = img.naturalHeight;
         c.getContext('2d').drawImage(img, 0, 0);
-        loadCanvasIntoAnalyzer(c, file.name.replace(/\.[^.]+$/, ''), '');
+        loadCanvasIntoAnalyzer(c, file.name.replace(/\.[^.]+$/, '') || `Sample ${state.history.length + 1}`, '');
         URL.revokeObjectURL(url);
       };
       img.onerror = () => {
@@ -692,6 +724,16 @@ function init() {
       };
       img.src = url;
     }
+  }
+
+  // File upload (image or video) & native mobile Snap Photo
+  $('fileUploadInput').addEventListener('change', (e) => {
+    loadUploadedMediaFile(e.target.files?.[0]);
+    e.target.value = '';
+  });
+
+  $('nativeCameraInput').addEventListener('change', (e) => {
+    loadUploadedMediaFile(e.target.files?.[0]);
     e.target.value = '';
   });
 
@@ -699,6 +741,8 @@ function init() {
   $('sampleSelect').addEventListener('change', (e) => {
     const id = e.target.value;
     if (!id) return;
+    closeCameraPanel();
+    $('videoScrubberPanel').classList.add('hidden');
     const spec = SAMPLE_DROPS.find((s) => s.id === id);
     if (spec) {
       const sampleCanvas = renderLabSampleCanvas(spec);

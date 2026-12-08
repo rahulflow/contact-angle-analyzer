@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#1d4ed8" />
   <title>Contact Angle Analyzer – Water Droplet Measurement</title>
-  <link rel="stylesheet" href="./css/styles.css" />
+  <link rel="stylesheet" href="./css/styles.css?v=4" />
 </head>
 <body>
   <header class="app-header">
@@ -52,6 +52,15 @@
             </svg>
             LIVE CAMERA
           </button>
+
+          <label class="btn btn-outline btn-lg file-btn" for="nativeCameraInput" title="Take photo using your phone's built-in camera app">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="13" r="4"/>
+              <path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z"/>
+            </svg>
+            Snap Photo
+            <input type="file" id="nativeCameraInput" accept="image/*" capture="environment" hidden />
+          </label>
 
           <label class="btn btn-secondary btn-lg file-btn" for="fileUploadInput">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
@@ -225,7 +234,7 @@
 
             <!-- Auto Target Sub-bar -->
             <div id="autoHintBar" class="sub-banner manual-banner hidden">
-              <span><strong>Tip:</strong> Tap directly on your water droplet to lock detection onto it, or use <strong>Crop</strong> for wide desk shots.</span>
+              <span><strong>Tip:</strong> Hold camera <strong>side-on at table level</strong> (not top-down). Tap directly on your droplet to target it, or use <strong>Crop</strong>.</span>
               <button type="button" id="btnClearTarget" class="btn btn-xs btn-outline hidden">Clear Target</button>
             </div>
 
@@ -238,7 +247,7 @@
                   <line x1="8" y1="54" x2="56" y2="54" stroke="#2563eb" stroke-width="2.5" stroke-linecap="round"/>
                 </svg>
                 <h3>No Droplet Image Loaded</h3>
-                <p>Tap <strong>LIVE CAMERA</strong> to photograph a droplet right after syringe deposition, upload an image/video from your gallery, or load a sample droplet above.</p>
+                <p>Photograph the droplet <strong>from the side at surface level</strong> using <strong>LIVE CAMERA</strong> or <strong>Snap Photo</strong>, upload a photo/video, or load a sample droplet above.</p>
               </div>
             </div>
 
@@ -502,6 +511,6 @@
     </section>
   </main>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=4"></script>
 </body>
 </html>

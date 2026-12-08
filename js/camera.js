@@ -63,33 +63,43 @@ export class CameraController {
       });
     }
 
+    this.videoEl.playsInline = true;
     this.videoEl.setAttribute('playsinline', 'true');
+    this.videoEl.setAttribute('webkit-playsinline', 'true');
     this.videoEl.muted = true;
     this.videoEl.srcObject = this.stream;
-    await this.videoEl.play();
 
-    // Wait until video dimensions and at least one decoded frame are ready
+    try {
+      await this.videoEl.play();
+    } catch {
+      // Some mobile browsers defer play until metadata arrives
+    }
+
+    // Wait briefly until video dimensions and at least one decoded frame are ready
     if (this.videoEl.readyState < 2 || !this.videoEl.videoWidth) {
-      await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          cleanup();
-          resolve();
-        }, 4000);
-        const onReady = () => {
-          if (this.videoEl.videoWidth > 0 && this.videoEl.readyState >= 2) {
-            cleanup();
-            resolve();
-          }
-        };
-        const cleanup = () => {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
           clearTimeout(timeout);
           this.videoEl.removeEventListener('loadeddata', onReady);
           this.videoEl.removeEventListener('loadedmetadata', onReady);
           this.videoEl.removeEventListener('playing', onReady);
+          resolve();
+        };
+        const timeout = setTimeout(finish, 2500);
+        const onReady = () => {
+          if (this.videoEl.videoWidth > 0 && this.videoEl.readyState >= 2) {
+            finish();
+          }
         };
         this.videoEl.addEventListener('loadeddata', onReady);
         this.videoEl.addEventListener('loadedmetadata', onReady);
         this.videoEl.addEventListener('playing', onReady);
+        if (this.videoEl.paused) {
+          this.videoEl.play().catch(() => {});
+        }
       });
     }
 
@@ -222,11 +232,27 @@ export class CameraController {
     }
     if (this.stream) {
       for (const track of this.stream.getTracks()) {
-        track.stop();
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
       }
       this.stream = null;
     }
+    try {
+      this.videoEl.pause();
+    } catch {
+      // ignore
+    }
     this.videoEl.srcObject = null;
+    this.videoEl.removeAttribute('src');
+    // Force Safari/iOS WebKit to release the camera indicator immediately
+    try {
+      this.videoEl.load();
+    } catch {
+      // ignore
+    }
     this.isFrozen = false;
   }
 }
