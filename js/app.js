@@ -1,10 +1,10 @@
-import { ensureOpenCV } from './opencv-loader.js?v=6';
-import { analyzeDropletWithOpenCV } from './droplet-cv.js?v=6';
-import { computeManualMetrics, computeStats } from './angle-math.js?v=6';
-import { CameraController } from './camera.js?v=6';
-import { DropletCanvasController } from './canvas-renderer.js?v=6';
-import { VideoZoomController } from './video-zoom.js?v=6';
-import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js?v=6';
+import { ensureOpenCV } from './opencv-loader.js?v=7';
+import { analyzeDropletWithOpenCV } from './droplet-cv.js?v=7';
+import { computeManualMetrics, computeStats } from './angle-math.js?v=7';
+import { CameraController } from './camera.js?v=7';
+import { DropletCanvasController } from './canvas-renderer.js?v=7';
+import { VideoZoomController } from './video-zoom.js?v=7';
+import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js?v=7';
 import {
   loadHistory,
   addExperimentRecord,
@@ -12,7 +12,7 @@ import {
   clearExperimentHistory,
   exportHistoryAsCSV,
   exportHistoryAsPDF,
-} from './storage-export.js?v=6';
+} from './storage-export.js?v=7';
 
 const $ = (id) => document.getElementById(id);
 
@@ -229,10 +229,16 @@ function exitSubToolModes() {
 }
 
 function loadCanvasIntoAnalyzer(sourceCanvas, suggestedSampleName = '', suggestedMaterial = '') {
+  // Always start every newly loaded photo/frame in Auto Detect (OpenCV) mode
+  state.mode = 'auto';
+  $('btnModeAuto').classList.add('active');
+  $('btnModeManual').classList.remove('active');
+  $('manualHintBar').classList.add('hidden');
+  $('autoHintBar').classList.remove('hidden');
+
   state.targetPoint = null;
   $('btnClearTarget').classList.add('hidden');
   enableImageControls(true);
-  $('autoHintBar').classList.toggle('hidden', state.mode !== 'auto');
   canvasCtrl.setSourceImage(sourceCanvas);
   canvasCtrl.resizeToContainer();
 
@@ -245,13 +251,8 @@ function loadCanvasIntoAnalyzer(sourceCanvas, suggestedSampleName = '', suggeste
   if (suggestedSampleName) $('inpSampleName').value = suggestedSampleName;
   if (suggestedMaterial) $('inpMaterial').value = suggestedMaterial;
 
-  if (state.mode === 'manual') {
-    canvasCtrl.setToolMode('manual');
-    recalcManual();
-  } else {
-    canvasCtrl.setToolMode('view');
-    runAutoAnalysis();
-  }
+  canvasCtrl.setToolMode('view');
+  runAutoAnalysis();
 }
 
 function formatVideoTime(sec) {
@@ -704,37 +705,66 @@ function init() {
     // Always stop & hide live camera when user uploads or snaps an image/video
     closeCameraPanel();
 
-    if (file.type.startsWith('video/')) {
+    const isVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|webm|m4v|3gp|avi)$/i.test(file.name || '');
+
+    if (isVideo) {
       openVideoInScrubber(file);
-    } else {
-      $('videoScrubberPanel').classList.add('hidden');
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const c = document.createElement('canvas');
-        c.width = img.naturalWidth;
-        c.height = img.naturalHeight;
-        c.getContext('2d').drawImage(img, 0, 0);
-        loadCanvasIntoAnalyzer(c, file.name.replace(/\.[^.]+$/, '') || `Sample ${state.history.length + 1}`, '');
-        URL.revokeObjectURL(url);
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        alert('Could not decode selected image file.');
-      };
-      img.src = url;
+      return;
     }
+
+    $('videoScrubberPanel').classList.add('hidden');
+    const sampleTitle = (file.name || '').replace(/\.[^.]+$/, '') || `Sample ${state.history.length + 1}`;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      try {
+        loadCanvasIntoAnalyzer(img, sampleTitle, '');
+      } catch (err) {
+        alert(`Error loading image: ${err.message}`);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      // Fallback: try FileReader dataURL for mobile/browser compatibility
+      const reader = new FileReader();
+      reader.onload = () => {
+        const fallbackImg = new Image();
+        fallbackImg.onload = () => {
+          try {
+            loadCanvasIntoAnalyzer(fallbackImg, sampleTitle, '');
+          } catch (err) {
+            alert(`Error loading image: ${err.message}`);
+          }
+        };
+        fallbackImg.onerror = () => {
+          alert('Could not decode selected image file. Please try JPEG/PNG format.');
+        };
+        fallbackImg.src = String(reader.result);
+      };
+      reader.onerror = () => {
+        alert('Could not read selected image file.');
+      };
+      reader.readAsDataURL(file);
+    };
+
+    img.src = url;
   }
 
-  // File upload (image or video) & native mobile Snap Photo
-  $('fileUploadInput').addEventListener('change', (e) => {
-    loadUploadedMediaFile(e.target.files?.[0]);
-    e.target.value = '';
-  });
-
-  $('nativeCameraInput').addEventListener('change', (e) => {
-    loadUploadedMediaFile(e.target.files?.[0]);
-    e.target.value = '';
+  // Clear input value on click (never synchronously inside change) so selecting same file works & iOS keeps File valid
+  ['fileUploadInput', 'nativeCameraInput'].forEach((id) => {
+    const el = $(id);
+    el.addEventListener('click', () => {
+      el.value = '';
+    });
+    el.addEventListener('change', (e) => {
+      loadUploadedMediaFile(e.target.files?.[0]);
+    });
   });
 
   // Sample loader
