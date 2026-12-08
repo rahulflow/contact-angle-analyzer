@@ -64,6 +64,7 @@ function escapeHtml(str) {
 function enableImageControls(enabled) {
   [
     'btnReanalyze',
+    'btnPickDroplet',
     'btnToggleCrop',
     'btnResetCrop',
     'btnToggleCalibrate',
@@ -471,6 +472,8 @@ function init() {
     onTargetTap: (pt) => {
       state.targetPoint = pt;
       $('btnClearTarget').classList.remove('hidden');
+      $('btnPickDroplet').classList.remove('active');
+      $('measurementCanvas').style.cursor = '';
       if (state.mode === 'auto') runAutoAnalysis();
     },
   });
@@ -690,6 +693,15 @@ function init() {
   $('btnReanalyze').addEventListener('click', () => {
     if (state.mode === 'manual') recalcManual();
     else runAutoAnalysis();
+  });
+
+  $('btnPickDroplet').addEventListener('click', () => {
+    if (state.mode !== 'auto') setMeasurementMode('auto');
+    exitSubToolModes();
+    canvasCtrl.setToolMode('view');
+    $('btnPickDroplet').classList.add('active');
+    $('measurementCanvas').style.cursor = 'crosshair';
+    $('autoHintBar').classList.remove('hidden');
   });
 
   $('btnToggleCrop').addEventListener('click', () => {

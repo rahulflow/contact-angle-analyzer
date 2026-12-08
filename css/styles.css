@@ -301,6 +301,12 @@ body {
   background: var(--blue-100);
 }
 
+.btn-secondary.active {
+  background: var(--blue-600);
+  color: #ffffff;
+  border-color: var(--blue-700);
+}
+
 .btn-outline {
   background: var(--bg-card);
   color: var(--text-primary);

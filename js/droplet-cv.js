@@ -314,13 +314,23 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel, gra
         const cy = rect.y + rect.height / 2;
 
         let score = 45;
-        // Prefer crisp meniscus edges & solid dome shapes
-        score += Math.min(28, rimGrad * 0.35);
-        score += (solidity - 0.7) * 45;
-        score += Math.min(22, (area / imgArea) * 180);
-        if (aspect >= 0.75 && aspect <= 4.2) score += 14;
+        // Prefer crisp meniscus edges & high-solidity dome shapes
+        score += Math.min(26, rimGrad * 0.34);
+        score += (solidity - 0.72) * 55;
+
+        // Droplets typically occupy 0.5%–25% of frame; taper off for huge background slabs
+        const areaFrac = area / imgArea;
+        if (areaFrac <= 0.25) {
+          score += Math.min(22, areaFrac * 220);
+        } else {
+          score += Math.max(0, 22 - (areaFrac - 0.25) * 60);
+        }
+
+        if (aspect >= 0.75 && aspect <= 4.5) score += 14;
+        else if (aspect < 0.55) score -= 24; // e.g. vertical syringe needle
+
         if (touchesLeft || touchesRight || touchesTop) {
-          score -= inRoi ? 60 : 28;
+          score -= inRoi ? 65 : 48;
         }
 
         if (targetPoint) {
@@ -328,15 +338,22 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel, gra
           const dy = Math.max(0, rect.y - targetPoint.y, targetPoint.y - (rect.y + rect.height));
           const boxDist = Math.hypot(dx, dy);
           const centerDistPx = Math.hypot(cx - targetPoint.x, cy - targetPoint.y);
-          if (boxDist === 0) score += 85;
-          else if (boxDist < 35) score += 45;
-          else score -= Math.min(90, centerDistPx * 0.45);
+
+          // Reward centroid proximity strongly so enclosing background slabs cannot beat the tapped droplet
+          score += 95 * Math.exp(-centerDistPx / 38);
+          if (boxDist === 0 && rect.width < W * 0.72 && rect.height < H * 0.72) {
+            score += 45;
+          } else if (boxDist === 0) {
+            score -= 35; // giant enclosing region
+          } else if (boxDist > 30) {
+            score -= Math.min(90, boxDist * 0.8);
+          }
         } else {
-          // Prefer droplets near horizontal center and lower/middle table region over far corners/top background
+          // Prefer droplets near horizontal center & middle/lower surface over far corners/top background
           const centerDist = Math.hypot((cx - W * 0.5) / W, (cy - H * 0.58) / H);
-          score -= centerDist * 38;
-          if (cx < W * 0.14 || cx > W * 0.86) score -= 18;
-          if (cy < H * 0.22) score -= 22;
+          score -= centerDist * 46;
+          if (cx < W * 0.15 || cx > W * 0.85) score -= 45;
+          if (cy < H * 0.20) score -= 35;
         }
 
         results.push({
@@ -524,6 +541,20 @@ function extractDropletFlanks(pts, baseline, W) {
   const leftFlank = [...leftFromApex].reverse();
   const rightFlank = [...rightFromApex].reverse();
 
+  // Check monotonic dome rise from contact point up to apex (rejects jagged background artifacts)
+  const checkFlankSmoothness = (flank) => {
+    if (flank.length < 4) return 0;
+    let peakH = -Infinity;
+    let reversals = 0;
+    for (const p of flank) {
+      if (p.h < peakH - 2.2) reversals++;
+      if (p.h > peakH) peakH = p.h;
+    }
+    return Math.max(0, 1 - reversals / Math.max(4, flank.length * 0.25));
+  };
+
+  const domeSmoothness = (checkFlankSmoothness(leftFlank) + checkFlankSmoothness(rightFlank)) / 2;
+
   // Build continuous upper outline from left contact -> apex -> right contact
   const outlinePoints = [...leftFlank, ...rightFromApex.slice(1)];
 
@@ -538,6 +569,7 @@ function extractDropletFlanks(pts, baseline, W) {
     leftFlank,
     rightFlank,
     outlinePoints,
+    domeSmoothness,
   };
 }
 
@@ -706,16 +738,21 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
   const pxPerMm = options.pxPerMm || null;
   const targetPoint = options.targetPoint || null;
 
-  // If user tapped/clicked on a specific droplet in a large frame, first analyze a clean local ROI around it!
+  // If user tapped/clicked on a specific droplet in a large frame, first analyze tight then medium local ROIs around it
   if (targetPoint && !options._inRoi) {
     const W0 = canvas.width;
     const H0 = canvas.height;
-    const roiW = Math.min(W0, Math.max(200, Math.round(W0 * 0.38)));
-    const roiH = Math.min(H0, Math.max(150, Math.round(H0 * 0.42)));
-    const rx = Math.max(0, Math.min(W0 - roiW, Math.round(targetPoint.x - roiW / 2)));
-    const ry = Math.max(0, Math.min(H0 - roiH, Math.round(targetPoint.y - roiH / 2)));
+    const roiScales = [
+      { wf: 0.26, hf: 0.30, minW: 150, minH: 120 },
+      { wf: 0.42, hf: 0.46, minW: 210, minH: 160 },
+    ];
+    for (const sc of roiScales) {
+      const roiW = Math.min(W0, Math.max(sc.minW, Math.round(W0 * sc.wf)));
+      const roiH = Math.min(H0, Math.max(sc.minH, Math.round(H0 * sc.hf)));
+      if (roiW >= W0 * 0.9 && roiH >= H0 * 0.9) continue;
 
-    if (roiW < W0 * 0.9 || roiH < H0 * 0.9) {
+      const rx = Math.max(0, Math.min(W0 - roiW, Math.round(targetPoint.x - roiW / 2)));
+      const ry = Math.max(0, Math.min(H0 - roiH, Math.round(targetPoint.y - roiH / 2)));
       const roiCanvas = document.createElement('canvas');
       roiCanvas.width = roiW;
       roiCanvas.height = roiH;
@@ -725,7 +762,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
         targetPoint: { x: targetPoint.x - rx, y: targetPoint.y - ry },
         _inRoi: true,
       });
-      if (roiRes && roiRes.success) {
+      if (roiRes && roiRes.success && !roiRes.diagnostics?.clippedBorder) {
         return offsetAnalysisResult(roiRes, rx, ry);
       }
     }
@@ -773,7 +810,9 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
       try {
         cv.morphologyEx(mask, closed, cv.MORPH_CLOSE, kClose);
         const cands = extractContourCandidates(cv, closed, W, H, hint, label, gradData, targetPoint, Boolean(options._inRoi));
-        allContourCandidates.push(...cands);
+        // Keep top 5 per mask so noisy masks cannot crowd out cleaner segmentations
+        cands.sort((a, b) => b.score - a.score);
+        allContourCandidates.push(...cands.slice(0, 5));
       } finally {
         closed.delete();
       }
@@ -869,7 +908,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
     let bestQuality = -Infinity;
 
     allContourCandidates.sort((a, b) => b.score - a.score);
-    const topCandidates = allContourCandidates.slice(0, 24);
+    const topCandidates = allContourCandidates.slice(0, 32);
 
     for (const cand of topCandidates) {
       const baseline = resolveBaselineForContour(
@@ -881,7 +920,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
       );
 
       const flanks = extractDropletFlanks(cand.pts, baseline, W);
-      if (!flanks) continue;
+      if (!flanks || flanks.domeSmoothness < 0.35) continue;
 
       const leftFit = fitContactTangent(
         flanks.leftFlank,
@@ -923,11 +962,12 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
         continue;
       }
 
-      // Compute quality score combining contour score, baseline support, fit RMSE, and symmetry
+      // Compute quality score combining contour score, dome smoothness, baseline support, fit RMSE, and symmetry
       const meanRmse = (leftFit.rmsePx + rightFit.rmsePx) / 2;
       const angleDiff = Math.abs(leftFit.angleDeg - rightFit.angleDeg);
 
       let quality = cand.score;
+      quality += flanks.domeSmoothness * 18;
       quality += Math.min(25, baseline.score * 0.25);
       quality -= meanRmse * 9;
       quality -= Math.min(20, angleDiff * 0.35);
@@ -1049,6 +1089,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
         baselineSource: baseline.source,
         leftRmsePx: leftFit.rmsePx,
         rightRmsePx: rightFit.rmsePx,
+        clippedBorder: cand.clippedBorder,
         imageSize: `${W}×${H}`,
       },
     };
