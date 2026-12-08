@@ -516,14 +516,23 @@ function init() {
   $('btnModeManual').addEventListener('click', () => setMeasurementMode('manual'));
   $('btnSwitchManualFromWarn').addEventListener('click', () => setMeasurementMode('manual'));
 
+  const setCameraActionButtons = (enabled) => {
+    $('btnCapturePhoto').disabled = !enabled;
+    $('btnFreezeCamera').disabled = !enabled;
+    $('btnRecordVideo').disabled = !enabled;
+  };
+
   // Camera buttons
   $('btnLiveCamera').addEventListener('click', async () => {
     $('cameraPanel').classList.remove('hidden');
     $('cameraMetaLabel').textContent = 'Requesting camera permission…';
+    setCameraActionButtons(false);
+    $('btnSwitchCamera').disabled = true;
     liveVideoZoom.reset();
     try {
       const info = await camera.start();
       $('cameraMetaLabel').textContent = `${info.label} (${info.width}×${info.height})`;
+      setCameraActionButtons(true);
       $('btnSwitchCamera').disabled = !info.hasMultipleCameras;
       $('btnFreezeCamera').textContent = 'Freeze';
       updateHardwareZoomUI(info.zoomCaps);
@@ -540,6 +549,15 @@ function init() {
     try {
       const frame = liveVideoZoom.captureVisibleFrameCanvas();
       loadCanvasIntoAnalyzer(frame, `Sample ${state.history.length + 1}`, '');
+      if (!$('chkKeepCamOpen').checked) {
+        camera.stop();
+        liveVideoZoom.reset();
+        updateHardwareZoomUI(null);
+        $('cameraPanel').classList.add('hidden');
+        $('recordingIndicator').classList.add('hidden');
+        $('btnRecordVideo').textContent = 'Record Video';
+      }
+      document.querySelector('.canvas-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
       alert(err.message);
     }

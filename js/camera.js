@@ -63,10 +63,36 @@ export class CameraController {
       });
     }
 
-    this.videoEl.srcObject = this.stream;
     this.videoEl.setAttribute('playsinline', 'true');
     this.videoEl.muted = true;
+    this.videoEl.srcObject = this.stream;
     await this.videoEl.play();
+
+    // Wait until video dimensions and at least one decoded frame are ready
+    if (this.videoEl.readyState < 2 || !this.videoEl.videoWidth) {
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          cleanup();
+          resolve();
+        }, 4000);
+        const onReady = () => {
+          if (this.videoEl.videoWidth > 0 && this.videoEl.readyState >= 2) {
+            cleanup();
+            resolve();
+          }
+        };
+        const cleanup = () => {
+          clearTimeout(timeout);
+          this.videoEl.removeEventListener('loadeddata', onReady);
+          this.videoEl.removeEventListener('loadedmetadata', onReady);
+          this.videoEl.removeEventListener('playing', onReady);
+        };
+        this.videoEl.addEventListener('loadeddata', onReady);
+        this.videoEl.addEventListener('loadedmetadata', onReady);
+        this.videoEl.addEventListener('playing', onReady);
+      });
+    }
+
     this.isFrozen = false;
 
     const track = this.stream.getVideoTracks()[0];

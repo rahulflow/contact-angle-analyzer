@@ -113,21 +113,24 @@
               </div>
             </div>
             <div class="camera-controls">
-              <button type="button" id="btnCapturePhoto" class="btn btn-primary">
+              <button type="button" id="btnCapturePhoto" class="btn btn-primary" disabled>
                 Capture Droplet
               </button>
-              <button type="button" id="btnFreezeCamera" class="btn btn-outline">
+              <button type="button" id="btnFreezeCamera" class="btn btn-outline" disabled>
                 Freeze
               </button>
-              <button type="button" id="btnRecordVideo" class="btn btn-outline">
+              <button type="button" id="btnRecordVideo" class="btn btn-outline" disabled>
                 Record Video
               </button>
-              <button type="button" id="btnSwitchCamera" class="btn btn-outline">
+              <button type="button" id="btnSwitchCamera" class="btn btn-outline" disabled>
                 Switch Cam
               </button>
               <button type="button" id="btnCloseCamera" class="btn btn-ghost">
                 Close
               </button>
+              <label class="check-chip" title="Keep live camera preview open after capturing">
+                <input type="checkbox" id="chkKeepCamOpen" /> Keep camera open
+              </label>
             </div>
           </div>
 
