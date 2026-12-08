@@ -219,6 +219,56 @@ function detectBaselineCandidates(cv, gray, edges, W, H) {
     otsu.delete();
   }
 
+  // 2b. Margin vertical-gradient horizon detection (finds bright white tables below dark rooms AND dark tables below bright walls)
+  const gData = gray.data;
+  const posPeaks = []; // bright below dark (dy > 0)
+  const negPeaks = []; // dark below bright (dy < 0)
+  const leftEndG = Math.floor(W * 0.16);
+  const rightStartG = Math.floor(W * 0.84);
+  const scanCols = [];
+  for (let x = 2; x < leftEndG; x += 2) scanCols.push(x);
+  for (let x = rightStartG; x < W - 2; x += 2) scanCols.push(x);
+
+  for (const x of scanCols) {
+    let maxPos = 0, yPos = -1;
+    let maxNeg = 0, yNeg = -1;
+    for (let y = Math.max(4, Math.floor(H * 0.18)); y < Math.min(H - 4, Math.floor(H * 0.90)); y++) {
+      const dy = (gData[(y + 3) * W + x] + gData[(y + 2) * W + x]) - (gData[(y - 2) * W + x] + gData[(y - 3) * W + x]);
+      if (dy > maxPos) {
+        maxPos = dy;
+        yPos = y;
+      }
+      if (-dy > maxNeg) {
+        maxNeg = -dy;
+        yNeg = y;
+      }
+    }
+    if (maxPos >= 40 && yPos > 0) posPeaks.push({ x, y: yPos, strength: maxPos });
+    if (maxNeg >= 40 && yNeg > 0) negPeaks.push({ x, y: yNeg, strength: maxNeg });
+  }
+
+  for (const peaks of [posPeaks, negPeaks]) {
+    const leftPts = peaks.filter((p) => p.x < W * 0.5);
+    const rightPts = peaks.filter((p) => p.x >= W * 0.5);
+    if (leftPts.length >= 4 && rightPts.length >= 4) {
+      const xL = median(leftPts.map((p) => p.x));
+      const yL = median(leftPts.map((p) => p.y));
+      const xR = median(rightPts.map((p) => p.x));
+      const yR = median(rightPts.map((p) => p.y));
+      const slope = (yR - yL) / Math.max(1, xR - xL);
+      if (Math.abs((Math.atan(slope) * 180) / Math.PI) <= 12) {
+        const yMid = yL + slope * (W * 0.5 - xL);
+        candidates.push({
+          slope,
+          yMid,
+          angleDeg: (Math.atan(slope) * 180) / Math.PI,
+          score: 86,
+          source: 'margin-horizon',
+        });
+      }
+    }
+  }
+
   // 3. Merge nearby candidates & sort by score
   candidates.sort((a, b) => b.score - a.score);
   const deduped = [];
@@ -290,7 +340,7 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel, gra
         if (rect.width < 16 || rect.height < 7) continue;
 
         const aspect = rect.width / rect.height;
-        if (aspect < 0.3 || aspect > 6.5) continue;
+        if (aspect < 0.3 || aspect > 16.0) continue;
 
         // Convex hull solidity check rejects ragged background shapes & table-edge stripes
         cv.convexHull(cnt, hull, false, true);
@@ -347,7 +397,7 @@ function extractContourCandidates(cv, mask, W, H, baselineHint, methodLabel, gra
           score += Math.max(0, 22 - (areaFrac - 0.25) * 60);
         }
 
-        if (aspect >= 0.75 && aspect <= 4.5) score += 14;
+        if (aspect >= 0.75 && aspect <= 10.0) score += 14;
         else if (aspect < 0.55) score -= 24; // e.g. vertical syringe needle
 
         if (touchesLeft || touchesRight || touchesTop) {
@@ -521,7 +571,7 @@ function extractDropletFlanks(pts, baseline, W) {
     }
   }
 
-  if (maxH < 12) return null;
+  if (maxH < 7) return null;
 
   // If the contour has a reflection below baseline, minH is deeply negative and flanks cross h = 0.
   // If the contour rests on or was sliced at the baseline, its bottom row sits at minH >= -1.
@@ -606,14 +656,16 @@ function fitContactTangent(flankBottomToTop, isLeftSide, maxH, origin, bx, by, n
   // For left side, inward is +u. For right side, inward is -u.
   const sign = isLeftSide ? 1 : -1;
 
-  // Filter strictly rising meniscus points above baseline blur band (h >= 1.5 px)
+  // Filter strictly rising meniscus points above baseline blur band
   // using a balanced local neighborhood near the contact point.
-  const minFitH = Math.min(2.0, maxH * 0.03);
-  const maxFitH = Math.max(22, Math.min(maxH * 0.32, 48));
+  const minFitH = Math.min(1.8, maxH * 0.08);
+  const maxFitH = maxH < 20
+    ? Math.max(6, maxH * 0.72)
+    : Math.max(22, Math.min(maxH * 0.32, 48));
 
   let fitPts = flankBottomToTop.filter((p) => p.h >= minFitH && p.h <= maxFitH);
-  if (fitPts.length < 8) {
-    fitPts = flankBottomToTop.filter((p) => p.h >= 1.0 && p.h <= Math.max(18, maxH * 0.35));
+  if (fitPts.length < 7) {
+    fitPts = flankBottomToTop.filter((p) => p.h >= 0.8 && p.h <= Math.max(14, maxH * 0.65));
   }
   if (fitPts.length < 5) {
     fitPts = flankBottomToTop.filter((p) => p.h >= 0.4);
@@ -867,7 +919,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
       matsToClean.push(maskDark);
       cv.threshold(smooth, maskDark, 0, 255, cv.THRESH_BINARY_INV + cv.THRESH_OTSU);
       addMaskCandidates(maskDark, null, 'otsu-dark');
-      for (const bCand of baselineCandidates.slice(0, 2)) {
+      for (const bCand of baselineCandidates.slice(0, 4)) {
         sliceAboveBaseline(maskDark, bCand, 'otsu-dark-above-baseline');
       }
     }
@@ -878,7 +930,7 @@ export function analyzeDropletWithOpenCV(cv, canvas, options = {}) {
       matsToClean.push(maskBright);
       cv.threshold(smooth, maskBright, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
       addMaskCandidates(maskBright, null, 'otsu-bright');
-      for (const bCand of baselineCandidates.slice(0, 2)) {
+      for (const bCand of baselineCandidates.slice(0, 4)) {
         sliceAboveBaseline(maskBright, bCand, 'otsu-bright-above-baseline');
       }
     }

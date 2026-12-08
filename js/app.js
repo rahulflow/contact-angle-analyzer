@@ -1,10 +1,10 @@
-import { ensureOpenCV } from './opencv-loader.js?v=5';
-import { analyzeDropletWithOpenCV } from './droplet-cv.js?v=5';
-import { computeManualMetrics, computeStats } from './angle-math.js?v=5';
-import { CameraController } from './camera.js?v=5';
-import { DropletCanvasController } from './canvas-renderer.js?v=5';
-import { VideoZoomController } from './video-zoom.js?v=5';
-import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js?v=5';
+import { ensureOpenCV } from './opencv-loader.js?v=6';
+import { analyzeDropletWithOpenCV } from './droplet-cv.js?v=6';
+import { computeManualMetrics, computeStats } from './angle-math.js?v=6';
+import { CameraController } from './camera.js?v=6';
+import { DropletCanvasController } from './canvas-renderer.js?v=6';
+import { VideoZoomController } from './video-zoom.js?v=6';
+import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js?v=6';
 import {
   loadHistory,
   addExperimentRecord,
@@ -12,7 +12,7 @@ import {
   clearExperimentHistory,
   exportHistoryAsCSV,
   exportHistoryAsPDF,
-} from './storage-export.js?v=5';
+} from './storage-export.js?v=6';
 
 const $ = (id) => document.getElementById(id);
 
