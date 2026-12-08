@@ -1,10 +1,10 @@
-import { ensureOpenCV } from './opencv-loader.js?v=7';
-import { analyzeDropletWithOpenCV } from './droplet-cv.js?v=7';
-import { computeManualMetrics, computeStats } from './angle-math.js?v=7';
-import { CameraController } from './camera.js?v=7';
-import { DropletCanvasController } from './canvas-renderer.js?v=7';
-import { VideoZoomController } from './video-zoom.js?v=7';
-import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js?v=7';
+import { ensureOpenCV } from './opencv-loader.js?v=8';
+import { analyzeDropletWithOpenCV } from './droplet-cv.js?v=8';
+import { computeManualMetrics, computeStats } from './angle-math.js?v=8';
+import { CameraController } from './camera.js?v=8';
+import { DropletCanvasController } from './canvas-renderer.js?v=8';
+import { VideoZoomController } from './video-zoom.js?v=8';
+import { SAMPLE_DROPS, renderLabSampleCanvas } from './sample-images.js?v=8';
 import {
   loadHistory,
   addExperimentRecord,
@@ -12,7 +12,7 @@ import {
   clearExperimentHistory,
   exportHistoryAsCSV,
   exportHistoryAsPDF,
-} from './storage-export.js?v=7';
+} from './storage-export.js?v=8';
 
 const $ = (id) => document.getElementById(id);
 
@@ -573,7 +573,7 @@ function init() {
     try {
       let frame = null;
       const lv = $('liveVideo');
-      if (lv.videoWidth > 0 && lv.readyState >= 2) {
+      if (lv.videoWidth > 0 && lv.videoHeight > 0) {
         frame = liveVideoZoom.captureVisibleFrameCanvas();
       } else if (camera.stream && typeof window.ImageCapture !== 'undefined') {
         const track = camera.stream.getVideoTracks()[0];
@@ -700,10 +700,20 @@ function init() {
     $('videoScrubberPanel').classList.add('hidden');
   });
 
-  function loadUploadedMediaFile(file) {
+  function loadUploadedMediaFile(file, inputEl = null) {
     if (!file) return;
     // Always stop & hide live camera when user uploads or snaps an image/video
     closeCameraPanel();
+
+    const clearInputLater = () => {
+      if (inputEl) {
+        try {
+          inputEl.value = '';
+        } catch {
+          // ignore
+        }
+      }
+    };
 
     const isVideo =
       file.type.startsWith('video/') ||
@@ -711,6 +721,7 @@ function init() {
 
     if (isVideo) {
       openVideoInScrubber(file);
+      setTimeout(clearInputLater, 500);
       return;
     }
 
@@ -726,6 +737,7 @@ function init() {
         alert(`Error loading image: ${err.message}`);
       } finally {
         URL.revokeObjectURL(url);
+        clearInputLater();
       }
     };
 
@@ -740,14 +752,18 @@ function init() {
             loadCanvasIntoAnalyzer(fallbackImg, sampleTitle, '');
           } catch (err) {
             alert(`Error loading image: ${err.message}`);
+          } finally {
+            clearInputLater();
           }
         };
         fallbackImg.onerror = () => {
+          clearInputLater();
           alert('Could not decode selected image file. Please try JPEG/PNG format.');
         };
         fallbackImg.src = String(reader.result);
       };
       reader.onerror = () => {
+        clearInputLater();
         alert('Could not read selected image file.');
       };
       reader.readAsDataURL(file);
@@ -756,14 +772,12 @@ function init() {
     img.src = url;
   }
 
-  // Clear input value on click (never synchronously inside change) so selecting same file works & iOS keeps File valid
-  ['fileUploadInput', 'nativeCameraInput'].forEach((id) => {
+  ['fileUploadInput', 'videoUploadInput', 'nativeCameraInput'].forEach((id) => {
     const el = $(id);
-    el.addEventListener('click', () => {
-      el.value = '';
-    });
+    if (!el) return;
     el.addEventListener('change', (e) => {
-      loadUploadedMediaFile(e.target.files?.[0]);
+      const file = e.target.files?.[0];
+      loadUploadedMediaFile(file, el);
     });
   });
 

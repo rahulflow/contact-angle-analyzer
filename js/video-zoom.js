@@ -91,7 +91,7 @@ export class VideoZoomController {
   captureVisibleFrameCanvas() {
     const vw = this.videoEl.videoWidth;
     const vh = this.videoEl.videoHeight;
-    if (!vw || !vh || this.videoEl.readyState < 2) {
+    if (!vw || !vh) {
       throw new Error('Video frame is not ready yet. Wait a moment for the camera preview to appear.');
     }
 

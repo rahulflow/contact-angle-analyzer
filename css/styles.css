@@ -44,6 +44,21 @@ body {
   overflow: hidden;
 }
 
+.file-btn > svg {
+  pointer-events: none;
+}
+
+.file-overlay-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 2;
+  font-size: 0;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
